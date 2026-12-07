@@ -99,10 +99,11 @@ test('protocol constants match the v1 transfer limits and message names', () => 
   ]);
 });
 
-test('100 GiB transfer limit allows large stream metadata but caps in-memory receiver mode', () => {
+test('50 GiB transfer limit allows large stream metadata but caps in-memory receiver mode', () => {
+  assert.equal(MAX_TRANSFER_SIZE, 50 * 1024 * 1024 * 1024);
   assert.equal(validateTransferSize(MAX_TRANSFER_SIZE), MAX_TRANSFER_SIZE);
   assert.equal(validateTransferSize(50 * 1024 ** 3), 50 * 1024 ** 3);
-  assert.throws(() => validateTransferSize(MAX_TRANSFER_SIZE + 1), /100 GiB/);
+  assert.throws(() => validateTransferSize(MAX_TRANSFER_SIZE + 1), /50 GiB/);
 
   const receiver = new ChunkedReceiver();
   const metadata = {
@@ -110,9 +111,9 @@ test('100 GiB transfer limit allows large stream metadata but caps in-memory rec
     transferId: 'large-stream',
     filename: 'large.bin',
     mimeType: 'application/octet-stream',
-    size: 50 * 1024 ** 3,
+    size: MAX_TRANSFER_SIZE,
     chunkSize: CHUNK_SIZE,
-    chunkCount: Math.ceil((50 * 1024 ** 3) / CHUNK_SIZE),
+    chunkCount: Math.ceil(MAX_TRANSFER_SIZE / CHUNK_SIZE),
   };
   assert.throws(() => receiver.start(metadata), /streaming sink/);
   let written = 0;

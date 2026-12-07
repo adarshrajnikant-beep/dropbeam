@@ -37,12 +37,12 @@ DropBeam is a zero-login web app for transferring files and text clipboard conte
 
 - Set the DataChannel `bufferedAmountLowThreshold` to 256 KiB. The sender must pause adding chunks when `bufferedAmount` reaches or exceeds 1 MiB, and resume after the low-buffer event brings it below the low threshold.
 - Process chunks incrementally and avoid building a full-size hash input. When the File System Access API is available and the receiver chooses a destination, write verified chunks directly to disk without retaining them in RAM. The fallback Blob receiver is limited to 128 MiB.
-- Streaming disk transfers support sizes up to 100 GiB (107,374,182,400 bytes) on a best-effort basis; 50 GB+ transfers depend on available disk space, browser/device limits, and a healthy peer connection. Reject larger files before reading and explain when a streaming destination is required. Do not promise resumability or universal completion for very large files.
+- Streaming disk transfers support sizes up to 50 GiB (53,687,091,200 bytes) on a best-effort basis; transfers depend on available disk space, browser/device limits, and a healthy peer connection. Reject larger files before reading and explain when a streaming destination is required. Do not promise resumability or universal completion for very large files.
 
 ## Failures and edge cases
 
 - **Disconnect mid-transfer:** Mark the active transfer failed, discard partial received data, release resources, and allow the user to restart from the beginning. V1 does not resume transfers.
-- **Files over 100 MB:** Stream chunks and hash incrementally. Use direct-to-disk mode for files above 128 MiB; browsers without a streaming file picker use the bounded Blob fallback and must reject larger files cleanly. If a browser cannot safely write or verify an allowed file, abort the sink, report the issue, and do not present a partial file as complete.
+- **Files over 100 MB:** Stream chunks and hash incrementally. Use direct-to-disk mode for files above 128 MiB, up to the 50 GiB cap; browsers without a streaming file picker use the bounded Blob fallback and must reject larger files cleanly. If a browser cannot safely write or verify an allowed file, abort the sink, report the issue, and do not present a partial file as complete.
 - **Invalid room code:** Reject codes that do not match the six-character alphabet and show a useful validation message. A well-formed code with no active room must also produce a clear not-found/expired-room result.
 - **Duplicate peers:** Permit only two peers per room. Reject a third peer without disconnecting or replacing either existing peer.
 - **Peer connection failure:** Surface a connection error and let users retry or create/join a room again. Do not report a transfer as started until the DataChannel is open.

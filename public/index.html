@@ -99,7 +99,7 @@
           </div>
         </section>
 
-        <section id="transferPanel" class="transfer-panel" aria-labelledby="transferHeading" hidden>
+        <section id="transferPanel" class="transfer-panel" aria-labelledby="transferHeading">
           <div class="section-heading transfer-heading">
             <div>
               <p class="step-label">02 / Transfer</p>
@@ -136,11 +136,18 @@
               </div>
               <div id="fileNotice" class="file-notice" aria-live="polite"></div>
               <div id="fileQueue" class="file-queue" aria-label="File send queue" hidden>
-                <h4>Send queue</h4>
+                <div class="file-queue-heading">
+                  <h4>Ready to send</h4>
+                  <span id="selectedFilesSummary">0 files · 0 B ready</span>
+                </div>
                 <ul id="fileQueueList"></ul>
+                <div class="file-queue-actions">
+                  <button id="clearSelectedFilesButton" class="button button-small button-secondary" type="button" disabled>Clear</button>
+                  <button id="sendSelectedFilesButton" class="button button-small button-primary" type="button" disabled>Send Selected Files</button>
+                </div>
               </div>
               <button id="saveToDiskButton" class="button button-small button-secondary save-to-disk" type="button" hidden>Save next incoming file to disk</button>
-              <p id="saveToDiskHint" class="save-to-disk-hint" hidden>Choose a destination before the next incoming file starts to stream it directly to disk.</p>
+              <p id="saveToDiskHint" class="save-to-disk-hint" hidden>Choose a destination to stream incoming files up to 50 GiB directly to disk. The in-memory download fallback is limited to 128 MiB.</p>
               <div id="receivedFiles" class="received-files" aria-live="polite"></div>
             </section>
 
@@ -214,9 +221,53 @@
           <strong>Built by Adarsh Raj</strong>
           <span>DropBeam — Direct P2P File &amp; Text Transfer</span>
         </div>
-        <a href="https://github.com/adarshrajnikant-beep/dropbeam" target="_blank" rel="noreferrer">GitHub repository <span aria-hidden="true">↗</span></a>
+        <nav class="footer-nav" aria-label="Footer information">
+          <a href="#about" data-info-modal="about">About</a>
+          <a href="#privacy" data-info-modal="privacy">Privacy</a>
+          <a href="#terms" data-info-modal="terms">Terms</a>
+          <a href="#faq" data-info-modal="faq">FAQ</a>
+          <a href="#contact" data-info-modal="contact">Contact</a>
+        </nav>
       </footer>
     </div>
+    <dialog id="infoDialog" class="info-dialog" aria-labelledby="infoDialogTitle" aria-modal="true">
+      <div class="info-dialog-panel">
+        <header class="info-dialog-header">
+          <h2 id="infoDialogTitle">About DropBeam</h2>
+          <button id="closeInfoDialog" class="icon-button info-dialog-close" type="button" aria-label="Close information dialog" autofocus>×</button>
+        </header>
+        <div id="infoDialogContent" class="info-dialog-content">
+          <section data-info-panel="about" data-info-title="About DropBeam" hidden>
+            <p>DropBeam makes it easy to move files and plain text between your own devices without signing in or uploading files to a storage service.</p>
+            <p>It uses a Node.js and <code>ws</code> signaling server with a plain HTML, CSS, and JavaScript interface. WebRTC carries file and clipboard data directly between connected devices.</p>
+            <p>Built by <strong>Adarsh Raj</strong>.</p>
+          </section>
+          <section data-info-panel="privacy" data-info-title="Privacy Policy" hidden>
+            <p>DropBeam does not require a login. The server keeps only temporary in-memory room and peer connection state while a room is active; it removes that state when peers disconnect. Room codes are not stored persistently.</p>
+            <p>Files and clipboard text travel over a peer-to-peer WebRTC DataChannel protected by DTLS encryption in transit. The signaling server does not store files or clipboard content.</p>
+            <p>Direct connections may use STUN for connection setup. If optional TURN is configured, it can relay encrypted WebRTC traffic.</p>
+          </section>
+          <section data-info-panel="terms" data-info-title="Terms of Use" hidden>
+            <p>Share only files and text that you have the right to send. You are responsible for your choices, the content you transfer, and following the rules that apply where you live.</p>
+            <p>DropBeam is provided as-is as open-source software, without a promise that every device, network, or transfer will work. Keep your own copy of important files until you confirm receipt.</p>
+          </section>
+          <section data-info-panel="faq" data-info-title="Frequently Asked Questions" hidden>
+            <h3>Why is the limit 50 GiB?</h3>
+            <p>Large transfers depend on free disk space, browser limits, device performance, and a stable connection. The 50 GiB ceiling gives the app a defined bound; the regular in-memory download fallback is limited to 128 MiB.</p>
+            <h3>How does direct-to-disk work?</h3>
+            <p>Choose a destination when prompted. DropBeam then streams verified 64 KiB chunks to that file and checks the final SHA-256 digest before completing it.</p>
+            <h3>Why must both devices stay open?</h3>
+            <p>The transfer is live and peer to peer. The server does not keep a copy to deliver later, so both devices need to stay connected until the transfer finishes.</p>
+            <h3>What do STUN and TURN do?</h3>
+            <p>Free STUN servers help devices find a direct route. Some networks need an optional TURN relay, which can carry the encrypted connection traffic.</p>
+          </section>
+          <section data-info-panel="contact" data-info-title="Contact" hidden>
+            <p>For questions or project feedback, contact <strong>Adarsh Raj</strong> through the DropBeam GitHub project.</p>
+            <p><a href="https://github.com/adarshrajnikant-beep/dropbeam/issues" target="_blank" rel="noreferrer">Open an issue or discussion <span aria-hidden="true">↗</span></a></p>
+          </section>
+        </div>
+      </div>
+    </dialog>
     <div id="toastRegion" class="toast-region" aria-live="polite" aria-atomic="true"></div>
   </body>
 </html>

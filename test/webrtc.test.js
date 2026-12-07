@@ -122,6 +122,19 @@ async function until(predicate) {
   assert.fail('Timed out waiting for WebRTC signaling action.');
 }
 
+async function createPeerSession({ iceDisconnectGracePeriodMs = 5_000, onStatus = () => {} } = {}) {
+  const client = new WebRtcClient({ onStatus, iceDisconnectGracePeriodMs });
+  const creating = client.createRoom('ABC234');
+  await until(() => MockWebSocket.instances.length === 1);
+  const socket = MockWebSocket.instances[0];
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  socket.receive({ type: 'room-created', roomCode: 'ABC234' });
+  await creating;
+  socket.receive({ type: 'peer-joined', roomCode: 'ABC234' });
+  await until(() => socket.sent.some((message) => message.type === 'offer'));
+  return { client, socket, peerConnection: MockPeerConnection.instances[0] };
+}
+
 test('room creator offers after a peer joins and sends file and clipboard data on the DataChannel', async () => {
   const restore = installMocks();
   try {
@@ -261,6 +274,69 @@ test('failed ICE state closes the peer session and reports peer-disconnected', a
     assert.equal(client.isConnected, false);
     assert.equal(peerConnection.dataChannel.readyState, 'closed');
     assert.equal(statuses.at(-1), 'peer-disconnected');
+    client.close();
+  } finally {
+    restore();
+  }
+});
+
+test('transient ICE disconnected state recovers without closing an open DataChannel', async () => {
+  const restore = installMocks();
+  try {
+    const statuses = [];
+    const { client, peerConnection } = await createPeerSession({
+      iceDisconnectGracePeriodMs: 30,
+      onStatus: (status) => statuses.push(status),
+    });
+    peerConnection.dataChannel.open();
+    peerConnection.changeIceState('disconnected');
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    peerConnection.changeIceState('connected');
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    assert.equal(client.isConnected, true);
+    assert.equal(peerConnection.dataChannel.readyState, 'open');
+    assert.equal(peerConnection.connectionState, 'new');
+    assert.equal(statuses.includes('peer-disconnected'), false);
+    client.close();
+  } finally {
+    restore();
+  }
+});
+
+test('prolonged ICE disconnected state expires its grace period', async () => {
+  const restore = installMocks();
+  try {
+    const statuses = [];
+    const { client, peerConnection } = await createPeerSession({
+      iceDisconnectGracePeriodMs: 25,
+      onStatus: (status) => statuses.push(status),
+    });
+    peerConnection.changeIceState('disconnected');
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    assert.equal(statuses.at(-1), 'peer-disconnected');
+    assert.equal(peerConnection.dataChannel.readyState, 'closed');
+    client.close();
+  } finally {
+    restore();
+  }
+});
+
+test('failed ICE state disconnects immediately even during its recovery window', async () => {
+  const restore = installMocks();
+  try {
+    const statuses = [];
+    const { client, peerConnection } = await createPeerSession({
+      iceDisconnectGracePeriodMs: 5_000,
+      onStatus: (status) => statuses.push(status),
+    });
+    peerConnection.dataChannel.open();
+    peerConnection.changeIceState('disconnected');
+    peerConnection.changeIceState('failed');
+
+    assert.equal(statuses.at(-1), 'peer-disconnected');
+    assert.equal(peerConnection.dataChannel.readyState, 'closed');
     client.close();
   } finally {
     restore();

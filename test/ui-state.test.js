@@ -21,7 +21,7 @@ function fakeElements() {
   };
 }
 
-test('both status badges and send controls follow every connection state', () => {
+test('both status badges stay synced while files can be staged in every connection state', () => {
   const elements = fakeElements();
   const cases = [
     ['waiting', 'Waiting', true],
@@ -37,18 +37,20 @@ test('both status badges and send controls follow every connection state', () =>
     assert.equal(elements.connectionStatusText.textContent, label);
     assert.equal(elements.transferConnectionStatusText.textContent, label);
     assert.equal(elements.sendClipboardButton.disabled, disabled);
-    assert.equal(elements.fileInput.disabled, disabled);
-    assert.equal(elements.dropZone.attributes['aria-disabled'], String(disabled));
-    assert.equal(elements.dropZone.tabIndex, disabled ? -1 : 0);
+    assert.equal(elements.transferPanel.hidden, false);
+    assert.equal(elements.fileInput.disabled, false);
+    assert.equal(elements.dropZone.attributes['aria-disabled'], 'false');
+    assert.equal(elements.dropZone.tabIndex, 0);
     assert.equal(elements.abortTransferButton.disabled, disabled);
   }
 });
 
-test('unknown UI states fall back to waiting and disable transfer controls', () => {
+test('unknown UI states fall back to waiting and leave file staging available', () => {
   const elements = fakeElements();
   assert.equal(applyConnectionState('unexpected', elements), 'waiting');
   assert.equal(elements.connectionStatus.dataset.state, 'waiting');
   assert.equal(elements.transferConnectionStatus.dataset.state, 'waiting');
   assert.equal(elements.sendClipboardButton.disabled, true);
-  assert.equal(elements.fileInput.disabled, true);
+  assert.equal(elements.fileInput.disabled, false);
+  assert.equal(elements.transferPanel.hidden, false);
 });

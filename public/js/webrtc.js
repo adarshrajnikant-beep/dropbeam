@@ -32,6 +32,8 @@ export class WebRtcClient {
   #role;
   #turnConfig;
   #activeSender;
+  #iceDisconnectTimer;
+  #iceDisconnectGracePeriodMs;
 
   constructor({
     onStatus = () => {},
@@ -40,6 +42,7 @@ export class WebRtcClient {
     onError = () => {},
     onRoom = () => {},
     turnConfig,
+    iceDisconnectGracePeriodMs = 5_000,
   } = {}) {
     this.#onStatus = onStatus;
     this.#onDataChannel = onDataChannel;
@@ -47,6 +50,7 @@ export class WebRtcClient {
     this.#onError = onError;
     this.#onRoom = onRoom;
     this.#turnConfig = turnConfig;
+    this.#iceDisconnectGracePeriodMs = iceDisconnectGracePeriodMs;
   }
 
   get isConnected() {
@@ -236,8 +240,25 @@ export class WebRtcClient {
     });
     peerConnection.addEventListener('iceconnectionstatechange', () => {
       if (peerConnection !== this.#peerConnection) return;
-      if (peerConnection.iceConnectionState === 'failed' || peerConnection.iceConnectionState === 'closed') {
+      const state = peerConnection.iceConnectionState;
+      if (state === 'failed' || state === 'closed') {
+        this.#clearIceDisconnectTimer();
         this.#handleDisconnect('Peer connection failed. Try joining the room again.');
+      } else if (state === 'disconnected') {
+        this.#clearIceDisconnectTimer();
+        if (this.isConnected) return;
+        this.#iceDisconnectTimer = setTimeout(() => {
+          this.#iceDisconnectTimer = undefined;
+          if (
+            peerConnection === this.#peerConnection
+            && peerConnection.iceConnectionState === 'disconnected'
+            && !this.isConnected
+          ) {
+            this.#handleDisconnect('Peer connection remained disconnected. Try joining the room again.');
+          }
+        }, this.#iceDisconnectGracePeriodMs);
+      } else {
+        this.#clearIceDisconnectTimer();
       }
     });
     peerConnection.addEventListener('datachannel', (event) => this.#attachDataChannel(event.channel));
@@ -295,6 +316,7 @@ export class WebRtcClient {
     channel.binaryType = 'arraybuffer';
     let messageQueue = Promise.resolve();
     channel.addEventListener('open', () => {
+      this.#clearIceDisconnectTimer();
       this.#onStatus('connected');
       this.#onDataChannel(channel);
     });
@@ -321,6 +343,7 @@ export class WebRtcClient {
   }
 
   #handleDisconnect(message) {
+    this.#clearIceDisconnectTimer();
     this.#activeSender?.abort(message);
     this.#activeSender = undefined;
     if (this.#roomRequest) {
@@ -336,5 +359,12 @@ export class WebRtcClient {
     this.#pendingCandidates = [];
     this.#onStatus('peer-disconnected');
     if (message) this.#onError(new Error(message));
+  }
+
+  #clearIceDisconnectTimer() {
+    if (this.#iceDisconnectTimer !== undefined) {
+      clearTimeout(this.#iceDisconnectTimer);
+      this.#iceDisconnectTimer = undefined;
+    }
   }
 }

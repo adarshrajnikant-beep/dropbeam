@@ -19,7 +19,9 @@ const elements = Object.fromEntries([
   'abortTransferButton', 'progressBar', 'transferStatus', 'transferSpeed', 'fileNotice',
   'receivedFiles', 'clipboardInput', 'sendClipboardButton', 'receivedClipboard',
   'themeToggle', 'soundToggle', 'scanQrButton', 'stopScanButton', 'qrVideo',
-  'fileQueue', 'fileQueueList', 'saveToDiskButton', 'saveToDiskHint', 'transferHistory', 'toastRegion',
+  'fileQueue', 'fileQueueList', 'selectedFilesSummary', 'sendSelectedFilesButton', 'clearSelectedFilesButton',
+  'saveToDiskButton', 'saveToDiskHint', 'transferHistory', 'toastRegion',
+  'infoDialog', 'infoDialogTitle', 'infoDialogContent', 'closeInfoDialog',
 ].map((id) => [id, document.getElementById(id)]));
 
 let client;
@@ -29,8 +31,10 @@ let transferStartedAt;
 let currentReceiveMetadata;
 let sendQueue = [];
 let queueRunning = false;
+let nextQueueId = 1;
 let pendingDiskWriter;
 let pendingIncomingMetadata;
+let dialogTrigger;
 let scannerStream;
 let scannerFrame;
 let soundEnabled = false;
@@ -111,6 +115,7 @@ function addHistoryEntry({ direction, filename, size, shaStatus }) {
 
 initTheme();
 setSoundButton();
+setStatus('waiting');
 elements.saveToDiskButton.hidden = typeof window.showSaveFilePicker !== 'function';
 elements.saveToDiskHint.hidden = elements.saveToDiskButton.hidden;
 
@@ -128,6 +133,7 @@ function setStatus(state) {
   const previousState = lastConnectionState;
   state = applyConnectionState(state, elements, { hasActiveTransfer: Boolean(activeTransferDirection) });
   lastConnectionState = state;
+  renderQueue();
 
   if (state === 'connected') {
     elements.waitingHint.textContent = 'Connected. Your devices can now send files and text directly.';
@@ -508,6 +514,11 @@ function startIncomingFile(metadata, writer) {
 function renderQueue() {
   elements.fileQueue.hidden = sendQueue.length === 0;
   elements.fileQueueList.replaceChildren();
+  const readyJobs = sendQueue.filter((job) => job.status === 'Ready');
+  const readyBytes = readyJobs.reduce((sum, job) => sum + job.size, 0);
+  elements.selectedFilesSummary.textContent = `${readyJobs.length} ${readyJobs.length === 1 ? 'file' : 'files'} · ${bytesLabel(readyBytes)} ready`;
+  elements.sendSelectedFilesButton.disabled = readyJobs.length === 0 || !client?.isConnected || queueRunning;
+  elements.clearSelectedFilesButton.disabled = readyJobs.length === 0;
   for (const job of sendQueue.slice(-50)) {
     const item = document.createElement('li');
     item.className = 'queue-item';
@@ -515,8 +526,20 @@ function renderQueue() {
     const name = document.createElement('strong');
     name.textContent = job.filename;
     const status = document.createElement('span');
-    status.textContent = job.status;
+    status.textContent = `${bytesLabel(job.size)} · ${job.status}`;
     item.append(name, status);
+    if (job.status === 'Ready') {
+      const remove = document.createElement('button');
+      remove.className = 'queue-remove';
+      remove.type = 'button';
+      remove.textContent = '×';
+      remove.setAttribute('aria-label', `Remove ${job.filename} from ready list`);
+      remove.addEventListener('click', () => {
+        sendQueue = sendQueue.filter((candidate) => candidate.id !== job.id);
+        renderQueue();
+      });
+      item.append(remove);
+    }
     elements.fileQueueList.append(item);
   }
 }
@@ -524,19 +547,20 @@ function renderQueue() {
 function queueFiles(files) {
   const chosen = Array.from(files ?? []).filter((file) => file instanceof Blob);
   if (!chosen.length) return;
-  if (sendQueue.filter((job) => job.status === 'Queued' || job.status === 'Sending').length + chosen.length > 100) {
+  if (sendQueue.filter((job) => ['Ready', 'Queued', 'Sending'].includes(job.status)).length + chosen.length > 100) {
     showError(new Error('The send queue is limited to 100 pending files.'));
     return;
   }
-  sendQueue.push(...chosen.map((file) => ({ file, filename: file.name, size: file.size, status: 'Queued' })));
+  sendQueue.push(...chosen.map((file) => ({ id: nextQueueId++, file, filename: file.name, size: file.size, status: 'Ready' })));
   const completedJobs = sendQueue.filter((job) => job.status === 'Done' || job.status === 'Failed');
   while (completedJobs.length > 200) {
     const expired = completedJobs.shift();
     sendQueue.splice(sendQueue.indexOf(expired), 1);
   }
   renderQueue();
-  if (!client?.isConnected) showToast('Files queued. They will send after a peer connects.');
-  else void processSendQueue();
+  showToast(client?.isConnected
+    ? 'Files staged. Review the list, then tap Send Selected Files.'
+    : 'Files staged. Connect to a peer, review the list, then tap Send Selected Files.');
 }
 
 async function processSendQueue() {
@@ -732,6 +756,17 @@ elements.fileInput.addEventListener('change', () => {
   queueFiles(elements.fileInput.files);
   elements.fileInput.value = '';
 });
+elements.sendSelectedFilesButton.addEventListener('click', () => {
+  for (const job of sendQueue) {
+    if (job.status === 'Ready') job.status = 'Queued';
+  }
+  renderQueue();
+  void processSendQueue();
+});
+elements.clearSelectedFilesButton.addEventListener('click', () => {
+  sendQueue = sendQueue.filter((job) => job.status !== 'Ready');
+  renderQueue();
+});
 elements.dropZone.addEventListener('keydown', (event) => {
   if (event.key === 'Enter' || event.key === ' ') {
     event.preventDefault();
@@ -782,6 +817,31 @@ elements.sendClipboardButton.addEventListener('click', () => {
   } catch (error) {
     showError(error);
   }
+});
+
+function openInfoDialog(sectionName, trigger) {
+  const panels = [...elements.infoDialogContent.querySelectorAll('[data-info-panel]')];
+  const selected = panels.find((panel) => panel.dataset.infoPanel === sectionName);
+  if (!selected) return;
+  for (const panel of panels) panel.hidden = panel !== selected;
+  elements.infoDialogTitle.textContent = selected.dataset.infoTitle;
+  dialogTrigger = trigger;
+  if (!elements.infoDialog.open) elements.infoDialog.showModal();
+}
+
+document.querySelectorAll('[data-info-modal]').forEach((link) => {
+  link.addEventListener('click', (event) => {
+    event.preventDefault();
+    openInfoDialog(link.dataset.infoModal, link);
+  });
+});
+elements.closeInfoDialog.addEventListener('click', () => elements.infoDialog.close());
+elements.infoDialog.addEventListener('click', (event) => {
+  if (event.target === elements.infoDialog) elements.infoDialog.close();
+});
+elements.infoDialog.addEventListener('close', () => {
+  dialogTrigger?.focus();
+  dialogTrigger = undefined;
 });
 
 const requestedRoom = new URLSearchParams(window.location.search).get('room');

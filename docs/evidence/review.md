@@ -9,7 +9,7 @@
 
 The receiver previously accepted any safe-integer size, retained a copy of every chunk, built a `Blob`, and copied that entire blob into an `ArrayBuffer` for SHA-256. A connected peer could declare an extremely large file or trigger several full-size copies, risking a tab or browser crash.
 
-The sender now hashes each 64 KiB slice as it sends it, so the file is read once. With a receiver-selected streaming sink, the receiver hashes chunks as it writes them and does not retain file bytes in memory; the per-chunk acknowledgement window is capped at 1 MiB. The direct-to-disk limit is 100 GiB, while the in-memory Blob fallback remains capped at 128 MiB. If a DataChannel send fails after metadata has been sent, the sender sends `file-abort` when possible so the peer can discard partial state. Tests cover large streaming metadata, sink writes without Blob assembly, one-pass Blob slicing, and cleanup after a send failure.
+The sender now hashes each 64 KiB slice as it sends it, so the file is read once. With a receiver-selected streaming sink, the receiver hashes chunks as it writes them and does not retain file bytes in memory; the per-chunk acknowledgement window is capped at 1 MiB. The direct-to-disk limit is 50 GiB, while the in-memory Blob fallback remains capped at 128 MiB. If a DataChannel send fails after metadata has been sent, the sender sends `file-abort` when possible so the peer can discard partial state. Tests cover large streaming metadata, sink writes without Blob assembly, one-pass Blob slicing, and cleanup after a send failure.
 
 ### Medium — signaling accepted cross-origin WebSocket pages and unlimited room probes
 
@@ -36,6 +36,6 @@ Received file and clipboard entries could grow without a bound. File download ob
 
 ## Remaining limits
 
-- The 100 GiB direct-to-disk ceiling and 128 MiB in-memory fallback, plus browser-dependent hashing/storage behavior, are intentional v1 limits. Lower-end devices may fail below these ceilings; the UI reports failures and does not mark incomplete data as verified.
+- The 50 GiB direct-to-disk ceiling and 128 MiB in-memory fallback, plus browser-dependent hashing/storage behavior, are intentional v1 limits. Lower-end devices may fail below these ceilings; the UI reports failures and does not mark incomplete data as verified.
 - WebSocket origin checks are a browser-origin defense, not authentication. Room codes remain short-lived bearer capabilities; deployments should keep HTTPS enabled and configure the canonical origin and trusted proxy settings where applicable.
 - Automated WebRTC tests use mocks. A real phone-to-laptop session across different networks and browsers remains a manual deployment check.

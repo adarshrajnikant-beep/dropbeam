@@ -3,7 +3,7 @@ import { createSha256 } from './sha256.js';
 export const CHUNK_SIZE = 64 * 1024;
 export const BACKPRESSURE_HIGH_WATERMARK = 1024 * 1024;
 export const BACKPRESSURE_LOW_WATERMARK = 256 * 1024;
-export const MAX_TRANSFER_SIZE = 100 * 1024 * 1024 * 1024;
+export const MAX_TRANSFER_SIZE = 50 * 1024 * 1024 * 1024;
 export const MAX_IN_MEMORY_TRANSFER_SIZE = 128 * 1024 * 1024;
 export const MAX_IN_FLIGHT_CHUNKS = 16;
 
@@ -44,7 +44,7 @@ function getSourceSize(source) {
 
 export function validateTransferSize(size) {
   if (!Number.isSafeInteger(size) || size < 0) throw new RangeError('File size must be a non-negative safe integer.');
-  if (size > MAX_TRANSFER_SIZE) throw new RangeError('File exceeds the v1 transfer limit of 100 GiB.');
+  if (size > MAX_TRANSFER_SIZE) throw new RangeError('File exceeds the v1 transfer limit of 50 GiB.');
   return size;
 }
 

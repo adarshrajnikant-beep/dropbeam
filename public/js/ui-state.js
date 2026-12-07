@@ -15,11 +15,13 @@ export function applyConnectionState(state, elements, { hasActiveTransfer = fals
   elements.transferConnectionStatusText.textContent = label;
 
   const connected = normalizedState === 'connected';
-  elements.transferPanel.hidden = !connected && normalizedState !== 'peer-disconnected';
+  // Keep file staging available before a peer connects. Actual sends remain
+  // gated by the connection state in the queue controls.
+  elements.transferPanel.hidden = false;
   elements.sendClipboardButton.disabled = !connected;
-  elements.fileInput.disabled = !connected;
-  elements.dropZone.setAttribute('aria-disabled', String(!connected));
-  elements.dropZone.tabIndex = connected ? 0 : -1;
+  elements.fileInput.disabled = false;
+  elements.dropZone.setAttribute('aria-disabled', 'false');
+  elements.dropZone.tabIndex = 0;
   elements.abortTransferButton.disabled = !connected || !hasActiveTransfer;
   return normalizedState;
 }
