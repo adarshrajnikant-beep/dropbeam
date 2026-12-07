@@ -157,6 +157,38 @@ test('room creator offers after a peer joins and sends file and clipboard data o
     assert.throws(() => client.sendClipboardText('🌈'.repeat(20_000)), /too large/);
     client.sendClipboardText('hello');
     assert.deepEqual(JSON.parse(peerConnection.dataChannel.sent[0]), { type: 'clipboard-text', text: 'hello' });
+
+    socket.receive({ type: 'peer-disconnected', roomCode: 'ABC234' });
+    assert.equal(statuses.at(-1), 'peer-disconnected');
+    assert.equal(client.isConnected, false);
+    assert.equal(peerConnection.dataChannel.readyState, 'closed');
+    assert.throws(() => client.sendClipboardText('after disconnect'), /Connect to a peer/);
+    await assert.rejects(client.sendFile(new Blob(['file'])), /Connect to a peer/);
+    client.close();
+  } finally {
+    restore();
+  }
+});
+
+test('signaling socket close transitions the client to peer-disconnected', async () => {
+  const restore = installMocks();
+  try {
+    const statuses = [];
+    const errors = [];
+    const client = new WebRtcClient({
+      onStatus: (status) => statuses.push(status),
+      onError: (error) => errors.push(error.message),
+    });
+    const creating = client.createRoom('ABC234');
+    await until(() => MockWebSocket.instances.length === 1);
+    const socket = MockWebSocket.instances[0];
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    socket.receive({ type: 'room-created', roomCode: 'ABC234' });
+    await creating;
+
+    socket.close();
+    assert.equal(statuses.at(-1), 'peer-disconnected');
+    assert.ok(errors.some((message) => message.includes('Signaling connection closed')));
     client.close();
   } finally {
     restore();

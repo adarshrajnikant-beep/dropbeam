@@ -95,7 +95,10 @@
               <p class="step-label">02 / Transfer</p>
               <h2 id="transferHeading">Send something over</h2>
             </div>
-            <span class="connected-label"><span class="connected-dot"></span> Peer connected</span>
+            <span id="transferConnectionStatus" class="connected-label" data-state="waiting" role="status" aria-live="polite">
+              <span class="connected-dot" aria-hidden="true"></span>
+              <span id="transferConnectionStatusText">Waiting</span>
+            </span>
           </div>
 
           <div class="transfer-grid">

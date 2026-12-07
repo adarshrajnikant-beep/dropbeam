@@ -98,7 +98,14 @@ input:focus, textarea:focus { border-color: #77b3ed; box-shadow: 0 0 0 3px rgb(3
 
 .transfer-panel { margin-top: 25px; }
 .transfer-heading { align-items: center; margin: 0 3px 16px; }
-.connected-label { display: inline-flex; align-items: center; gap: 8px; color: #4c8d7e; font-size: 11px; font-weight: 700; }
+.connected-label { display: inline-flex; align-items: center; gap: 8px; color: #78889b; font-size: 11px; font-weight: 700; white-space: nowrap; }
+.connected-label[data-state="connecting"] { color: #a4772e; }
+.connected-label[data-state="connected"] { color: #4c8d7e; }
+.connected-label[data-state="peer-disconnected"] { color: #a85249; }
+.connected-label .connected-dot { background: #aab6c4; box-shadow: none; }
+.connected-label[data-state="connecting"] .connected-dot { background: #e5a239; box-shadow: 0 0 0 4px rgb(229 162 57 / 13%); animation: pulse 1.2s infinite; }
+.connected-label[data-state="connected"] .connected-dot { background: #26b18e; box-shadow: 0 0 0 4px rgb(38 177 142 / 12%); }
+.connected-label[data-state="peer-disconnected"] .connected-dot { background: #d47764; }
 .transfer-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
 .transfer-card { min-width: 0; padding: 21px; }
 .card-heading { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; }
@@ -109,15 +116,17 @@ input:focus, textarea:focus { border-color: #77b3ed; box-shadow: 0 0 0 3px rgb(3
 .card-heading p { margin: 0; color: var(--muted); font-size: 11px; }
 .drop-zone { display: flex; min-height: 143px; flex-direction: column; align-items: center; justify-content: center; gap: 5px; border: 1.5px dashed #cbd9e7; border-radius: 12px; color: #7a8ca2; background: #fbfdff; font-size: 11px; cursor: pointer; transition: border .16s ease, background .16s ease; }
 .drop-zone:hover, .drop-zone:focus, .drop-zone.dragging { border-color: #65a7e5; outline: none; background: #f2f8ff; }
+.drop-zone[aria-disabled="true"] { cursor: not-allowed; opacity: .58; }
 .drop-zone strong { color: #405d7d; font-size: 12px; }
 .upload-icon { display: grid; width: 33px; height: 33px; margin-bottom: 3px; place-items: center; border-radius: 10px; color: var(--blue); background: #e9f4ff; font-size: 20px; }
 .text-link { color: var(--blue); font-weight: 700; }
 .file-transfer { margin-top: 17px; }
-.file-info-row { display: flex; align-items: center; gap: 10px; }
+.file-info-row { display: flex; min-width: 0; align-items: center; gap: 10px; }
 .file-glyph { display: grid; width: 34px; height: 38px; flex: 0 0 auto; place-items: center; border: 1px solid #dce9f6; border-radius: 8px; color: #5c83aa; background: #f3f8fd; }
-.file-details { display: grid; min-width: 0; flex: 1; gap: 4px; }
-.file-details strong { overflow: hidden; color: #425870; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
-.file-details span { color: #8b9aac; font-size: 10px; }
+.file-details { display: grid; min-width: 0; flex: 1; gap: 4px; overflow: hidden; }
+.file-details strong { display: block; min-width: 0; overflow: hidden; color: #425870; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.file-details span { overflow-wrap: anywhere; color: #8b9aac; font-size: 10px; }
+.file-info-row > .button { flex: 0 0 auto; }
 .progress-track { overflow: hidden; height: 7px; margin-top: 14px; border-radius: 8px; background: #eaf0f5; }
 .progress-track span { display: block; width: 0; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #3a9bea, #2477d4); transition: width .12s linear; }
 .progress-caption { display: flex; justify-content: space-between; gap: 8px; margin-top: 7px; color: #8190a2; font-size: 10px; }
@@ -181,7 +190,7 @@ textarea::placeholder, input::placeholder { color: #a3afbc; }
   .qr-code { width: 105px; height: 105px; }
   .section-heading h2 { font-size: 18px; }
   .transfer-heading { align-items: flex-start; }
-  .connected-label { margin-top: 22px; font-size: 0; }
+  .connected-label { margin-top: 22px; font-size: 9px; }
   .connected-dot { width: 10px; height: 10px; }
   .page-footer { flex-direction: column; gap: 5px; }
 }

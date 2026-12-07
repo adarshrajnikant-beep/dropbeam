@@ -1,5 +1,6 @@
 import { ChunkedReceiver, MESSAGE_TYPES } from './protocol.js';
 import { encodeQrMatrix } from './qr.js';
+import { applyConnectionState } from './ui-state.js';
 import { WebRtcClient } from './webrtc.js';
 
 const ROOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -9,7 +10,7 @@ const elements = Object.fromEntries([
   'connectionStatus', 'connectionStatusText', 'errorBanner', 'errorMessage', 'dismissError',
   'createRoomButton', 'joinForm', 'joinRoomButton', 'roomCodeInput', 'sharePanel',
   'roomCodeDisplay', 'copyCodeButton', 'shareUrlInput', 'copyLinkButton', 'waitingHint', 'qrCode',
-  'transferPanel', 'dropZone', 'fileInput', 'fileTransfer', 'fileName', 'fileMeta',
+  'transferPanel', 'transferConnectionStatus', 'transferConnectionStatusText', 'dropZone', 'fileInput', 'fileTransfer', 'fileName', 'fileMeta',
   'abortTransferButton', 'progressBar', 'transferStatus', 'transferSpeed', 'fileNotice',
   'receivedFiles', 'clipboardInput', 'sendClipboardButton', 'receivedClipboard',
 ].map((id) => [id, document.getElementById(id)]));
@@ -31,19 +32,7 @@ function clearError() {
 }
 
 function setStatus(state) {
-  const labels = {
-    waiting: 'Waiting',
-    connecting: 'Connecting',
-    connected: 'Connected',
-    'peer-disconnected': 'Peer Disconnected',
-  };
-  elements.connectionStatus.dataset.state = state;
-  elements.connectionStatusText.textContent = labels[state] ?? 'Waiting';
-  const connected = state === 'connected';
-  elements.transferPanel.hidden = state !== 'connected' && state !== 'peer-disconnected';
-  elements.sendClipboardButton.disabled = !connected;
-  elements.fileInput.disabled = !connected;
-  elements.abortTransferButton.disabled = !connected || !activeTransferDirection;
+  state = applyConnectionState(state, elements, { hasActiveTransfer: Boolean(activeTransferDirection) });
 
   if (state === 'connected') {
     elements.waitingHint.textContent = 'Connected. Your devices can now send files and text directly.';
