@@ -7,8 +7,9 @@ DropBeam moves files and plain text between a phone and a laptop with no account
 ## How it works
 
 - A six-character room code pairs two devices. The Node.js `ws` server exchanges WebRTC offers, answers, and ICE candidates.
-- Files and clipboard text travel on an ordered, reliable WebRTC DataChannel. Files are sent in 64 KiB chunks with backpressure and SHA-256 integrity verification.
-- Transfers above 100 MB are best-effort up to the v1 limit of 128 MiB (134,217,728 bytes). The receiving browser verifies the hash before it marks a file complete.
+- Files and clipboard text travel on an ordered, reliable WebRTC DataChannel. Files are streamed in 64 KiB chunks with bounded receiver acknowledgements, DataChannel backpressure, and incremental SHA-256 verification.
+- With a receiver-selected save-to-disk destination, transfers up to 100 GiB (about 107.4 GB) are supported on a best-effort basis without retaining the file in memory. The Blob download fallback is limited to 128 MiB; larger files need a browser with the File System Access API.
+- Power features include sequential multi-file queues, live speed and ETA, per-session transfer history, light/dark theme, camera QR scanning where supported, toast alerts, and optional chimes.
 - STUN helps peers connect directly. If a network requires relay, optional TURN can be configured; TURN may carry the transfer traffic.
 
 ## Run locally

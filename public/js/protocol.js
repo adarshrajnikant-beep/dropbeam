@@ -1,20 +1,20 @@
+import { createSha256 } from './sha256.js';
+
 export const CHUNK_SIZE = 64 * 1024;
 export const BACKPRESSURE_HIGH_WATERMARK = 1024 * 1024;
 export const BACKPRESSURE_LOW_WATERMARK = 256 * 1024;
-export const MAX_TRANSFER_SIZE = 128 * 1024 * 1024;
+export const MAX_TRANSFER_SIZE = 100 * 1024 * 1024 * 1024;
+export const MAX_IN_MEMORY_TRANSFER_SIZE = 128 * 1024 * 1024;
+export const MAX_IN_FLIGHT_CHUNKS = 16;
 
 export const MESSAGE_TYPES = Object.freeze({
   FILE_META: 'file-meta',
   FILE_COMPLETE: 'file-complete',
   FILE_ABORT: 'file-abort',
+  FILE_READY: 'file-ready',
+  FILE_CHUNK_ACK: 'file-chunk-ack',
   CLIPBOARD_TEXT: 'clipboard-text',
 });
-
-function getSubtleCrypto() {
-  const subtle = globalThis.crypto?.subtle;
-  if (!subtle) throw new Error('Web Crypto SHA-256 is unavailable in this environment.');
-  return subtle;
-}
 
 function asUint8Array(value) {
   if (value instanceof Uint8Array) return value;
@@ -25,18 +25,16 @@ function asUint8Array(value) {
   throw new TypeError('Expected a Blob, ArrayBuffer, or typed array.');
 }
 
-async function toArrayBuffer(value) {
-  if (typeof Blob !== 'undefined' && value instanceof Blob) return value.arrayBuffer();
-  const bytes = asUint8Array(value);
-  if (bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength && bytes.buffer instanceof ArrayBuffer) {
-    return bytes.buffer;
-  }
-  return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-}
-
 export async function computeSha256Hex(value) {
-  const digest = await getSubtleCrypto().digest('SHA-256', await toArrayBuffer(value));
-  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+  const hasher = createSha256();
+  if (typeof Blob !== 'undefined' && value instanceof Blob) {
+    for (let offset = 0; offset < value.size; offset += CHUNK_SIZE) {
+      hasher.update(new Uint8Array(await value.slice(offset, offset + CHUNK_SIZE).arrayBuffer()));
+    }
+  } else {
+    hasher.update(asUint8Array(value));
+  }
+  return hasher.digestHex();
 }
 
 function getSourceSize(source) {
@@ -46,7 +44,7 @@ function getSourceSize(source) {
 
 export function validateTransferSize(size) {
   if (!Number.isSafeInteger(size) || size < 0) throw new RangeError('File size must be a non-negative safe integer.');
-  if (size > MAX_TRANSFER_SIZE) throw new RangeError('File exceeds the v1 transfer limit of 128 MiB.');
+  if (size > MAX_TRANSFER_SIZE) throw new RangeError('File exceeds the v1 transfer limit of 100 GiB.');
   return size;
 }
 
@@ -128,6 +126,11 @@ export class ChunkedSender {
   #abortReason;
   #transferId;
   #wakeWaiters = new Set();
+  #readyResolve;
+  #readyReject;
+  #isReady = false;
+  #inFlight = new Set();
+  #ackWaiters = new Set();
 
   constructor(channel, {
     highWatermark = BACKPRESSURE_HIGH_WATERMARK,
@@ -150,6 +153,7 @@ export class ChunkedSender {
     this.#active = true;
     this.#abortReason = undefined;
     this.#transferId = transferId;
+    this.#isReady = false;
 
     const channel = this.#channel;
     const onLow = () => this.#wakeWaiters.forEach((wake) => wake());
@@ -162,8 +166,6 @@ export class ChunkedSender {
     try {
       const totalSize = validateTransferSize(getSourceSize(source));
       const chunkCount = Math.ceil(totalSize / CHUNK_SIZE);
-      const sha256 = await computeSha256Hex(source);
-      this.#throwIfAborted();
       const metadata = {
         type: MESSAGE_TYPES.FILE_META,
         transferId,
@@ -172,28 +174,34 @@ export class ChunkedSender {
         size: totalSize,
         chunkSize: CHUNK_SIZE,
         chunkCount,
-        sha256,
       };
       sendControlMessage(channel, metadata);
       metadataSent = true;
+      await this.#waitForReady();
 
       let sentBytes = 0;
+      const hasher = createSha256();
       for (let index = 0; index < chunkCount; index += 1) {
         this.#throwIfAborted();
         await this.#waitForBufferSpace();
+        await this.#waitForAckCapacity();
         this.#throwIfAborted();
         const start = index * CHUNK_SIZE;
         const chunk = await getChunk(source, start, Math.min(start + CHUNK_SIZE, totalSize));
         this.#throwIfAborted();
         ensureChannelOpen(channel);
+        hasher.update(asUint8Array(chunk));
+        this.#inFlight.add(index);
         channel.send(chunk);
         sentBytes += Math.min(CHUNK_SIZE, totalSize - start);
         this.#onProgress({ transferId, sentBytes, totalSize, chunkCount, chunksSent: index + 1 });
       }
 
+      await this.#waitForAllAcks();
       this.#throwIfAborted();
-      sendControlMessage(channel, { type: MESSAGE_TYPES.FILE_COMPLETE, transferId });
-      return metadata;
+      const sha256 = hasher.digestHex();
+      sendControlMessage(channel, { type: MESSAGE_TYPES.FILE_COMPLETE, transferId, sha256 });
+      return { ...metadata, sha256 };
     } catch (error) {
       if (!this.#abortReason && metadataSent) this.abort(error.message || 'Transfer failed.');
       if (this.#abortReason) throw new Error(this.#abortReason, { cause: error });
@@ -201,6 +209,10 @@ export class ChunkedSender {
     } finally {
       this.#active = false;
       this.#transferId = undefined;
+      this.#readyResolve = undefined;
+      this.#readyReject = undefined;
+      this.#isReady = false;
+      this.#inFlight.clear();
       removeLowListener();
       removeCloseListener();
       this.#wakeWaiters.clear();
@@ -210,6 +222,8 @@ export class ChunkedSender {
   abort(reason = 'Transfer aborted.') {
     if (!this.#active || this.#abortReason) return;
     this.#abortReason = reason;
+    this.#readyReject?.(new Error(reason));
+    this.#ackWaiters.forEach((wake) => wake());
     try {
       if (this.#channel.readyState === undefined || this.#channel.readyState === 'open') {
         sendControlMessage(this.#channel, {
@@ -222,6 +236,68 @@ export class ChunkedSender {
       // A closed or failed channel cannot carry an abort notice.
     }
     this.#wakeWaiters.forEach((wake) => wake());
+  }
+
+  handleControlMessage(message) {
+    if (!this.#active || message?.transferId !== this.#transferId) return false;
+    if (message.type === MESSAGE_TYPES.FILE_READY) {
+      this.#isReady = true;
+      this.#readyResolve?.();
+      return true;
+    }
+    if (message.type === MESSAGE_TYPES.FILE_ABORT) {
+      this.#abortReason = message.reason || 'Receiver cancelled the transfer.';
+      this.#readyReject?.(new Error(this.#abortReason));
+      this.#ackWaiters.forEach((wake) => wake());
+      return true;
+    }
+    if (message.type === MESSAGE_TYPES.FILE_CHUNK_ACK) {
+      if (!Number.isSafeInteger(message.chunkIndex) || !this.#inFlight.delete(message.chunkIndex)) return false;
+      this.#ackWaiters.forEach((wake) => wake());
+      return true;
+    }
+    return false;
+  }
+
+  async #waitForReady() {
+    this.#throwIfAborted();
+    if (this.#isReady) return;
+    await new Promise((resolve, reject) => {
+      this.#readyResolve = resolve;
+      this.#readyReject = reject;
+    });
+    this.#readyResolve = undefined;
+    this.#readyReject = undefined;
+    this.#throwIfAborted();
+  }
+
+  async #waitForAckCapacity() {
+    if (this.#inFlight.size < MAX_IN_FLIGHT_CHUNKS) return;
+    await new Promise((resolve, reject) => {
+      const wake = () => {
+        if (this.#abortReason) {
+          this.#ackWaiters.delete(wake);
+          reject(new Error(this.#abortReason));
+        } else if (this.#inFlight.size < MAX_IN_FLIGHT_CHUNKS) {
+          this.#ackWaiters.delete(wake);
+          resolve();
+        }
+      };
+      this.#ackWaiters.add(wake);
+    });
+  }
+
+  async #waitForAllAcks() {
+    while (this.#inFlight.size > 0) {
+      await new Promise((resolve, reject) => {
+        const wake = () => {
+          this.#ackWaiters.delete(wake);
+          if (this.#abortReason) reject(new Error(this.#abortReason));
+          else resolve();
+        };
+        this.#ackWaiters.add(wake);
+      });
+    }
   }
 
   #throwIfAborted() {
@@ -276,18 +352,17 @@ function validateMetadata(metadata) {
   if (!Number.isSafeInteger(metadata.chunkCount) || metadata.chunkCount !== expectedChunkCount) {
     throw new TypeError('File chunk count does not match its size.');
   }
-  if (typeof metadata.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(metadata.sha256)) {
-    throw new TypeError('Invalid SHA-256 digest.');
-  }
   return { ...metadata };
 }
 
 export class ChunkedReceiver {
   #active;
   #onProgress;
+  #onChunk;
 
-  constructor({ onProgress = () => {} } = {}) {
+  constructor({ onProgress = () => {}, onChunk } = {}) {
     this.#onProgress = onProgress;
+    this.#onChunk = onChunk;
   }
 
   get isReceiving() {
@@ -299,63 +374,104 @@ export class ChunkedReceiver {
     return {
       receivedBytes: this.#active.receivedBytes,
       totalSize: this.#active.metadata.size,
-      chunksReceived: this.#active.chunks.length,
+      chunksReceived: this.#active.chunksReceived,
       chunkCount: this.#active.metadata.chunkCount,
     };
   }
 
-  start(metadata) {
+  start(metadata, { onChunk = this.#onChunk, writable } = {}) {
     if (this.#active) {
-      this.#active = undefined;
+      this.#discard(this.#active);
       throw new Error('A file transfer is already active; previous partial data was discarded.');
     }
     const validated = validateMetadata(metadata);
-    this.#active = { metadata: validated, chunks: [], receivedBytes: 0 };
-    this.#onProgress(this.progress);
+    const writer = writable?.getWriter ? writable.getWriter() : writable;
+    if (writer && (typeof writer.write !== 'function' || typeof writer.close !== 'function')) {
+      throw new TypeError('Streaming sink must provide write() and close() methods.');
+    }
+    if (!writer && !onChunk && validated.size > MAX_IN_MEMORY_TRANSFER_SIZE) {
+      throw new RangeError('Files above 128 MiB require a streaming sink.');
+    }
+    this.#active = {
+      metadata: validated,
+      chunks: [],
+      chunksReceived: 0,
+      receivedBytes: 0,
+      hasher: createSha256(),
+      onChunk,
+      writer,
+    };
+    try {
+      this.#onProgress(this.progress);
+    } catch (error) {
+      this.#discard(this.#active);
+      throw error;
+    }
     return this.progress;
   }
 
-  addChunk(chunk) {
+  async addChunk(chunk) {
     if (!this.#active) throw new Error('Unexpected file chunk; no transfer is active.');
     const active = this.#active;
     const bytes = asUint8Array(chunk);
-    const expectedIndex = active.chunks.length;
+    const expectedIndex = active.chunksReceived;
     if (expectedIndex >= active.metadata.chunkCount) return this.#fail('Received more chunks than declared.');
     const expectedLength = expectedIndex === active.metadata.chunkCount - 1
       ? active.metadata.size - expectedIndex * CHUNK_SIZE
       : CHUNK_SIZE;
     if (bytes.byteLength !== expectedLength) return this.#fail('File chunk has an unexpected size.');
-    active.chunks.push(bytes.slice());
+    active.hasher.update(bytes);
+    try {
+      if (active.writer) await active.writer.write(bytes);
+      else if (active.onChunk) await active.onChunk(bytes, expectedIndex);
+      else active.chunks.push(bytes.slice());
+    } catch (error) {
+      this.#discard(active);
+      throw new Error(`Could not write received file chunk: ${error.message}`);
+    }
+    if (this.#active !== active) throw new Error('Transfer was aborted or disconnected while writing.');
     active.receivedBytes += bytes.byteLength;
     if (active.receivedBytes > active.metadata.size) return this.#fail('Received more data than declared.');
-    this.#onProgress(this.progress);
-    return this.progress;
+    active.chunksReceived += 1;
+    try {
+      this.#onProgress(this.progress);
+    } catch (error) {
+      this.#discard(active);
+      throw error;
+    }
+    return {
+      type: MESSAGE_TYPES.FILE_CHUNK_ACK,
+      transferId: active.metadata.transferId,
+      chunkIndex: expectedIndex,
+      progress: this.progress,
+    };
   }
 
-  async complete(transferId) {
+  async complete(transferId, sha256) {
     if (!this.#active) throw new Error('Unexpected completion; no transfer is active.');
     const active = this.#active;
     if (transferId !== active.metadata.transferId) return this.#fail('Completion transfer ID does not match.');
-    if (active.chunks.length !== active.metadata.chunkCount || active.receivedBytes !== active.metadata.size) {
+    if (active.chunksReceived !== active.metadata.chunkCount || active.receivedBytes !== active.metadata.size) {
       return this.#fail('File transfer ended before all declared bytes arrived.');
     }
 
     try {
-      const bytes = new Uint8Array(active.receivedBytes);
-      let offset = 0;
-      for (const chunk of active.chunks) {
-        bytes.set(chunk, offset);
-        offset += chunk.byteLength;
-      }
-      active.chunks.length = 0;
-      const digest = await computeSha256Hex(bytes);
+      if (typeof sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(sha256)) throw new TypeError('Invalid completion SHA-256 digest.');
+      const digest = active.hasher.digestHex();
       if (this.#active !== active) throw new Error('Transfer was aborted or disconnected during verification.');
-      if (digest !== active.metadata.sha256) throw new Error('File SHA-256 digest does not match.');
+      if (digest !== sha256) throw new Error('File SHA-256 digest does not match.');
+      if (active.writer) {
+        await active.writer.close();
+        active.writer.releaseLock?.();
+      }
+      if (this.#active !== active) throw new Error('Transfer was aborted or disconnected while finalizing the file.');
       this.#active = undefined;
-      const blob = new Blob([bytes], { type: active.metadata.mimeType });
-      return { ...active.metadata, blob };
+      if (active.writer) return { ...active.metadata, sha256: digest, savedToDisk: true };
+      if (active.onChunk) return { ...active.metadata, sha256: digest, streamed: true };
+      const blob = new Blob(active.chunks, { type: active.metadata.mimeType });
+      return { ...active.metadata, sha256: digest, blob };
     } catch (error) {
-      if (this.#active === active) this.#active = undefined;
+      if (this.#active === active) this.#discard(active);
       throw error;
     } finally {
       active.chunks.length = 0;
@@ -367,12 +483,12 @@ export class ChunkedReceiver {
     if (transferId !== undefined && transferId !== this.#active.metadata.transferId) {
       return this.#fail('Abort transfer ID does not match.');
     }
-    this.#active = undefined;
+    this.#discard(this.#active);
     return true;
   }
 
   disconnect() {
-    this.#active = undefined;
+    if (this.#active) this.#discard(this.#active);
   }
 
   async handle(message) {
@@ -380,7 +496,7 @@ export class ChunkedReceiver {
       try {
         message = JSON.parse(message);
       } catch {
-        this.#active = undefined;
+        if (this.#active) this.#discard(this.#active);
         throw new TypeError('Control message must be valid JSON.');
       }
     }
@@ -389,11 +505,14 @@ export class ChunkedReceiver {
       return this.addChunk(await message.arrayBuffer());
     }
     if (!message || typeof message !== 'object' || Array.isArray(message)) {
-      this.#active = undefined;
+      if (this.#active) this.#discard(this.#active);
       throw new TypeError('Unsupported DataChannel message.');
     }
-    if (message.type === MESSAGE_TYPES.FILE_META) return this.start(message);
-    if (message.type === MESSAGE_TYPES.FILE_COMPLETE) return this.complete(message.transferId);
+    if (message.type === MESSAGE_TYPES.FILE_META) {
+      this.start(message);
+      return { type: MESSAGE_TYPES.FILE_READY, transferId: message.transferId };
+    }
+    if (message.type === MESSAGE_TYPES.FILE_COMPLETE) return this.complete(message.transferId, message.sha256);
     if (message.type === MESSAGE_TYPES.FILE_ABORT) {
       return { aborted: this.abort(message.transferId), reason: message.reason };
     }
@@ -401,16 +520,24 @@ export class ChunkedReceiver {
       try {
         return parseClipboardTextMessage(message);
       } catch (error) {
-        this.#active = undefined;
+        if (this.#active) this.#discard(this.#active);
         throw error;
       }
     }
-    this.#active = undefined;
+    if (this.#active) this.#discard(this.#active);
     throw new TypeError('Unexpected DataChannel control message.');
   }
 
   #fail(message) {
-    this.#active = undefined;
+    if (this.#active) this.#discard(this.#active);
     throw new Error(message);
+  }
+
+  #discard(active) {
+    if (this.#active === active) this.#active = undefined;
+    active.chunks.length = 0;
+    if (active.writer) {
+      try { void Promise.resolve(active.writer.abort?.()).catch(() => {}); } catch { /* Best effort cleanup of an incomplete destination. */ }
+    }
   }
 }

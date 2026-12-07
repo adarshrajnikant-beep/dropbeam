@@ -24,6 +24,10 @@
           <span class="status-dot" aria-hidden="true"></span>
           <span id="connectionStatusText">Waiting</span>
         </div>
+        <div class="header-actions">
+          <button id="themeToggle" class="header-toggle" type="button" aria-label="Switch color theme">◐</button>
+          <button id="soundToggle" class="header-toggle" type="button" aria-pressed="false" aria-label="Mute notification sounds">♪</button>
+        </div>
       </header>
 
       <main>
@@ -65,6 +69,11 @@
                 <input id="roomCodeInput" name="roomCode" type="text" inputmode="text" autocomplete="off" autocapitalize="characters" maxlength="6" minlength="6" pattern="[A-HJ-NP-Z2-9]{6}" placeholder="ABC234" aria-describedby="roomCodeHelp" required>
                 <button id="joinRoomButton" class="button button-secondary" type="submit">Join room</button>
               </div>
+              <div class="scan-controls">
+                <button id="scanQrButton" class="button button-small button-secondary" type="button">Scan QR with camera</button>
+                <button id="stopScanButton" class="button button-small button-secondary" type="button" hidden>Stop scan</button>
+              </div>
+              <video id="qrVideo" class="qr-video" muted playsinline hidden></video>
               <span id="roomCodeHelp" class="field-help">A–Z (except I and O), 2–9</span>
             </form>
           </div>
@@ -110,9 +119,9 @@
               </div>
               <label id="dropZone" class="drop-zone" for="fileInput" tabindex="0">
                 <span class="upload-icon" aria-hidden="true">↑</span>
-                <strong>Drop a file here</strong>
+                <strong>Drop files here</strong>
                 <span>or <span class="text-link">browse your device</span></span>
-                <input id="fileInput" type="file" hidden>
+                <input id="fileInput" type="file" multiple hidden>
               </label>
               <div id="fileTransfer" class="file-transfer" hidden>
                 <div class="file-info-row">
@@ -126,6 +135,12 @@
                 <div class="progress-caption"><span id="transferStatus">Preparing file…</span><span id="transferSpeed"></span></div>
               </div>
               <div id="fileNotice" class="file-notice" aria-live="polite"></div>
+              <div id="fileQueue" class="file-queue" aria-label="File send queue" hidden>
+                <h4>Send queue</h4>
+                <ul id="fileQueueList"></ul>
+              </div>
+              <button id="saveToDiskButton" class="button button-small button-secondary save-to-disk" type="button" hidden>Save next incoming file to disk</button>
+              <p id="saveToDiskHint" class="save-to-disk-hint" hidden>Choose a destination before the next incoming file starts to stream it directly to disk.</p>
               <div id="receivedFiles" class="received-files" aria-live="polite"></div>
             </section>
 
@@ -146,6 +161,10 @@
             </section>
           </div>
           <p class="transfer-footnote">File chunks are checked with SHA-256 before a received file is marked verified.</p>
+          <section class="transfer-history" aria-labelledby="historyHeading">
+            <div class="history-heading"><h3 id="historyHeading">Transfer history</h3><span>For this session</span></div>
+            <ol id="transferHistory" class="history-list"><li class="history-empty">Completed files will appear here.</li></ol>
+          </section>
         </section>
 
         <section class="info-section" aria-labelledby="howItWorksHeading">
@@ -198,5 +217,6 @@
         <a href="https://github.com/adarshrajnikant-beep/dropbeam" target="_blank" rel="noreferrer">GitHub repository <span aria-hidden="true">↗</span></a>
       </footer>
     </div>
+    <div id="toastRegion" class="toast-region" aria-live="polite" aria-atomic="true"></div>
   </body>
 </html>

@@ -19,27 +19,30 @@ DropBeam is a zero-login web app for transferring files and text clipboard conte
 - Once connected, exchange files and text clipboard payloads over an ordered, reliable `RTCDataChannel`. The signaling server must not relay these payloads.
 - Clipboard scope is plain text. Use browser clipboard APIs when permission and platform support allow; provide a manual copy/paste fallback.
 - The browser UI must show connection and transfer states, progress, completion, and actionable errors.
+- Support sequential multi-file send queues, session transfer history with SHA-256 status, live speed/ETA, persisted light/dark theme, camera QR scanning through native `BarcodeDetector` when available, accessible toast notifications, and optional Web Audio chimes.
 
 ## File transfer protocol
 
 ### Start and framing
 
-1. The sender creates a unique transfer ID and sends a JSON `file-meta` control message before its binary data. The message includes `transferId`, `filename`, `mimeType`, `size` (total bytes), `chunkSize`, `chunkCount`, and `sha256` (lowercase hexadecimal digest of the complete file).
+1. The sender creates a unique transfer ID and sends a JSON `file-meta` control message before its binary data. The message includes `transferId`, `filename`, `mimeType`, `size` (total bytes), `chunkSize`, and `chunkCount`. The digest is not known until the sender has streamed the file once.
 2. The v1 chunk size is 64 KiB (65,536 bytes). Send file bytes as binary DataChannel messages in order. Every chunk except the final chunk is exactly 64 KiB; the final chunk contains the remaining bytes. A zero-byte file has zero chunks.
 3. The receiver validates the metadata and expected byte/chunk counts, then associates binary messages with the active transfer. Because the channel is ordered and reliable, no per-chunk sequence header is needed in v1. Send a JSON `file-complete` control message with the transfer ID after all chunks.
 4. The receiver verifies the received length and SHA-256 digest before reporting success or exposing the completed file. A mismatch fails the transfer and reports an integrity error.
-5. Use JSON control messages for `file-meta`, `file-complete`, `file-abort`, and `clipboard-text`; use binary messages only for file chunks. A `file-abort` contains the transfer ID and an optional reason. A `clipboard-text` message contains a `text` string. Ignore or reject malformed, out-of-order, or unexpected messages with a transfer error and clean up that transfer.
+5. Use JSON control messages for `file-meta`, `file-ready`, `file-chunk-ack`, `file-complete`, `file-abort`, and `clipboard-text`; use binary messages only for file chunks. `file-complete` contains the final lowercase SHA-256 digest. A `file-abort` contains the transfer ID and an optional reason. A `clipboard-text` message contains a `text` string. Ignore or reject malformed, out-of-order, or unexpected messages with a transfer error and clean up that transfer.
+6. The sender waits for the receiver's `file-ready` response before sending file bytes. It hashes each 64 KiB slice as it reads and sends the final digest in `file-complete` after every chunk is acknowledged.
+7. The receiver acknowledges a chunk only after writing it to the streaming sink or retaining it for the bounded Blob fallback. The sender permits at most 16 unacknowledged chunks (1 MiB), in addition to DataChannel backpressure, so slow disk writes cannot create an unbounded receiver-side queue.
 
 ### Backpressure and memory
 
 - Set the DataChannel `bufferedAmountLowThreshold` to 256 KiB. The sender must pause adding chunks when `bufferedAmount` reaches or exceeds 1 MiB, and resume after the low-buffer event brings it below the low threshold.
-- Process chunks incrementally and avoid building an additional full-size concatenated copy of a file where browser APIs allow. Keep progress based on bytes sent/received.
-- Files larger than 100 MB are supported on a best-effort basis up to the v1 hard limit of 128 MiB (134,217,728 bytes). Reject larger files before hashing or buffering them and report the limit clearly. Browser storage or memory limits can still prevent completion below the cap; do not promise resumability or universal completion for very large files.
+- Process chunks incrementally and avoid building a full-size hash input. When the File System Access API is available and the receiver chooses a destination, write verified chunks directly to disk without retaining them in RAM. The fallback Blob receiver is limited to 128 MiB.
+- Streaming disk transfers support sizes up to 100 GiB (107,374,182,400 bytes) on a best-effort basis; 50 GB+ transfers depend on available disk space, browser/device limits, and a healthy peer connection. Reject larger files before reading and explain when a streaming destination is required. Do not promise resumability or universal completion for very large files.
 
 ## Failures and edge cases
 
 - **Disconnect mid-transfer:** Mark the active transfer failed, discard partial received data, release resources, and allow the user to restart from the beginning. V1 does not resume transfers.
-- **Files over 100 MB:** Continue using chunks and backpressure up to 128 MiB. Reject larger transfers before allocation. If the browser cannot safely buffer, hash, or save an allowed file, stop cleanly, release partial buffers, report the limit, and leave no partial file presented as complete.
+- **Files over 100 MB:** Stream chunks and hash incrementally. Use direct-to-disk mode for files above 128 MiB; browsers without a streaming file picker use the bounded Blob fallback and must reject larger files cleanly. If a browser cannot safely write or verify an allowed file, abort the sink, report the issue, and do not present a partial file as complete.
 - **Invalid room code:** Reject codes that do not match the six-character alphabet and show a useful validation message. A well-formed code with no active room must also produce a clear not-found/expired-room result.
 - **Duplicate peers:** Permit only two peers per room. Reject a third peer without disconnecting or replacing either existing peer.
 - **Peer connection failure:** Surface a connection error and let users retry or create/join a room again. Do not report a transfer as started until the DataChannel is open.

@@ -5,6 +5,8 @@ import {
   BACKPRESSURE_LOW_WATERMARK,
   CHUNK_SIZE,
   MAX_TRANSFER_SIZE,
+  MAX_IN_MEMORY_TRANSFER_SIZE,
+  MAX_IN_FLIGHT_CHUNKS,
   ChunkedReceiver,
   ChunkedSender,
   MESSAGE_TYPES,
@@ -20,6 +22,7 @@ class MockDataChannel extends EventTarget {
   bufferedAmountLowThreshold = 0;
   messages = [];
   onHighWatermark;
+  onSend;
 
   send(data) {
     if (this.readyState !== 'open') throw new Error('channel is closed');
@@ -27,6 +30,7 @@ class MockDataChannel extends EventTarget {
       ? new TextEncoder().encode(data).byteLength
       : data.byteLength;
     this.messages.push(typeof data === 'string' ? data : data instanceof ArrayBuffer ? data.slice(0) : data.slice());
+    this.onSend?.(data);
     const previous = this.bufferedAmount;
     this.bufferedAmount += byteLength;
     this.onHighWatermark?.(this, previous);
@@ -56,45 +60,72 @@ function controlMessages(messages) {
     .map((message) => JSON.parse(message));
 }
 
+function connectReceiverMock(channel, sender, receiver = new ChunkedReceiver()) {
+  let peerQueue = Promise.resolve();
+  let completed;
+  channel.onSend = (message) => {
+    peerQueue = peerQueue.then(async () => {
+      const result = await receiver.handle(message);
+      if (result?.type === MESSAGE_TYPES.FILE_READY || result?.type === MESSAGE_TYPES.FILE_CHUNK_ACK) {
+        sender.handleControlMessage(result);
+      } else if (result?.blob || result?.savedToDisk || result?.streamed) completed = result;
+    });
+  };
+  return { receiver, flush: () => peerQueue, get completed() { return completed; } };
+}
+
 async function transferBytes(bytes, options = {}) {
   const channel = new MockDataChannel();
   const sender = new ChunkedSender(channel, options);
-  const metadata = await sender.send(bytes, { transferId: 'transfer-1', filename: 'test.bin' });
-  const receiver = new ChunkedReceiver();
-  let completed;
-  for (const message of channel.messages) {
-    completed = await receiver.handle(message);
-  }
-  return { channel, sender, receiver, metadata, completed };
+  const peer = connectReceiverMock(channel, sender);
+  const sending = sender.send(bytes, { transferId: 'transfer-1', filename: 'test.bin' });
+  const metadata = await sending;
+  await peer.flush();
+  return { channel, sender, receiver: peer.receiver, metadata, completed: peer.completed };
 }
 
 test('protocol constants match the v1 transfer limits and message names', () => {
   assert.equal(CHUNK_SIZE, 65_536);
   assert.equal(BACKPRESSURE_HIGH_WATERMARK, 1_048_576);
   assert.equal(BACKPRESSURE_LOW_WATERMARK, 262_144);
+  assert.equal(MAX_IN_FLIGHT_CHUNKS, 16);
   assert.deepEqual(Object.values(MESSAGE_TYPES), [
     'file-meta',
     'file-complete',
     'file-abort',
+    'file-ready',
+    'file-chunk-ack',
     'clipboard-text',
   ]);
 });
 
-test('transfer size limit rejects oversized sender inputs and peer metadata before buffering', () => {
+test('100 GiB transfer limit allows large stream metadata but caps in-memory receiver mode', () => {
   assert.equal(validateTransferSize(MAX_TRANSFER_SIZE), MAX_TRANSFER_SIZE);
-  assert.throws(() => validateTransferSize(MAX_TRANSFER_SIZE + 1), /128 MiB/);
+  assert.equal(validateTransferSize(50 * 1024 ** 3), 50 * 1024 ** 3);
+  assert.throws(() => validateTransferSize(MAX_TRANSFER_SIZE + 1), /100 GiB/);
 
   const receiver = new ChunkedReceiver();
-  assert.throws(() => receiver.start({
+  const metadata = {
     type: MESSAGE_TYPES.FILE_META,
-    transferId: 'oversized',
+    transferId: 'large-stream',
     filename: 'large.bin',
     mimeType: 'application/octet-stream',
-    size: MAX_TRANSFER_SIZE + 1,
+    size: 50 * 1024 ** 3,
     chunkSize: CHUNK_SIZE,
-    chunkCount: Math.ceil((MAX_TRANSFER_SIZE + 1) / CHUNK_SIZE),
-    sha256: '0'.repeat(64),
-  }), /128 MiB/);
+    chunkCount: Math.ceil((50 * 1024 ** 3) / CHUNK_SIZE),
+  };
+  assert.throws(() => receiver.start(metadata), /streaming sink/);
+  let written = 0;
+  const writer = {
+    async write(chunk) { written += chunk.byteLength; },
+    async close() {},
+    async abort() {},
+  };
+  assert.equal(receiver.start(metadata, { writable: writer }).totalSize, metadata.size);
+  assert.equal(receiver.isReceiving, true);
+  receiver.disconnect();
+  assert.equal(written, 0);
+  assert.equal(MAX_IN_MEMORY_TRANSFER_SIZE, 128 * 1024 * 1024);
   assert.equal(receiver.isReceiving, false);
 });
 
@@ -125,11 +156,79 @@ test('small, exact-multiple, and non-multiple files chunk at exactly 64 KiB and 
   }
 });
 
+test('streaming sender reads each Blob slice once and hashes while sending', async () => {
+  const bytes = Uint8Array.from({ length: CHUNK_SIZE * 2 + 9 }, (_, index) => (index * 5) % 251);
+  const file = new Blob([bytes], { type: 'application/octet-stream' });
+  const originalSlice = file.slice.bind(file);
+  const readRanges = [];
+  file.slice = (start, end) => {
+    readRanges.push([start, end]);
+    const part = originalSlice(start, end);
+    return { arrayBuffer: () => part.arrayBuffer() };
+  };
+  const channel = new MockDataChannel();
+  const sender = new ChunkedSender(channel);
+  const peer = connectReceiverMock(channel, sender);
+  const metadata = await sender.send(file, { transferId: 'slice-once' });
+  await peer.flush();
+
+  assert.deepEqual(readRanges, [
+    [0, CHUNK_SIZE],
+    [CHUNK_SIZE, CHUNK_SIZE * 2],
+    [CHUNK_SIZE * 2, bytes.byteLength],
+  ]);
+  assert.equal(metadata.sha256, await computeSha256Hex(bytes));
+  assert.deepEqual(new Uint8Array(await peer.completed.blob.arrayBuffer()), bytes);
+});
+
+test('streaming receiver writes each chunk to its sink and returns no Blob', async () => {
+  const bytes = Uint8Array.from({ length: CHUNK_SIZE + 13 }, (_, index) => index % 253);
+  const channel = new MockDataChannel();
+  const sender = new ChunkedSender(channel);
+  const receiver = new ChunkedReceiver();
+  const writes = [];
+  let closed = false;
+  let completed;
+  let peerQueue = Promise.resolve();
+  channel.onSend = (message) => {
+    peerQueue = peerQueue.then(async () => {
+      if (typeof message === 'string') {
+        const control = JSON.parse(message);
+        if (control.type === MESSAGE_TYPES.FILE_META) {
+          receiver.start(control, {
+            writable: {
+              async write(chunk) { writes.push(chunk.byteLength); },
+              async close() { closed = true; },
+              async abort() {},
+            },
+          });
+          sender.handleControlMessage({ type: MESSAGE_TYPES.FILE_READY, transferId: control.transferId });
+          return;
+        }
+        const result = await receiver.handle(control);
+        if (result?.savedToDisk) completed = result;
+        return;
+      }
+      const acknowledgement = await receiver.handle(message);
+      sender.handleControlMessage(acknowledgement);
+    });
+  };
+
+  await sender.send(bytes, { transferId: 'disk-stream', filename: 'large.bin' });
+  await peerQueue;
+  assert.deepEqual(writes, [CHUNK_SIZE, 13]);
+  assert.equal(closed, true);
+  assert.equal(completed.savedToDisk, true);
+  assert.equal(completed.blob, undefined);
+  assert.equal(completed.sha256, await computeSha256Hex(bytes));
+});
+
 test('sender pauses at high bufferedAmount and resumes on bufferedamountlow', async () => {
   const highWatermark = CHUNK_SIZE * 3;
   const lowWatermark = CHUNK_SIZE;
   const channel = new MockDataChannel();
   const sender = new ChunkedSender(channel, { highWatermark, lowWatermark });
+  const peer = connectReceiverMock(channel, sender);
   const bytes = new Uint8Array(CHUNK_SIZE * 9);
   const pauseCounts = [];
   let drainScheduled = false;
@@ -148,6 +247,7 @@ test('sender pauses at high bufferedAmount and resumes on bufferedamountlow', as
   };
 
   const metadata = await sender.send(bytes, { transferId: 'backpressure-test' });
+  await peer.flush();
   assert.equal(metadata.chunkCount, 9);
   assert.ok(pauseCounts.length >= 2, 'large transfer should pause more than once');
   assert.equal(binaryMessages(channel.messages).length, 9);
@@ -162,17 +262,19 @@ test('SHA-256 is verified and corrupted file data fails completion', async () =>
   const metadata = JSON.parse(channel.messages[0]);
   receiver.start(metadata);
   const [firstChunk, finalChunk] = binaryMessages(channel.messages);
-  receiver.addChunk(firstChunk);
+  await receiver.addChunk(firstChunk);
   const corrupted = new Uint8Array(finalChunk);
   corrupted[0] ^= 0xff;
-  receiver.addChunk(corrupted);
-  await assert.rejects(receiver.complete(metadata.transferId), /SHA-256 digest does not match/);
+  await receiver.addChunk(corrupted);
+  const expectedHash = controlMessages(channel.messages).find(({ type }) => type === MESSAGE_TYPES.FILE_COMPLETE).sha256;
+  await assert.rejects(receiver.complete(metadata.transferId, expectedHash), /SHA-256 digest does not match/);
   assert.equal(receiver.isReceiving, false, 'failed integrity check must discard partial buffers');
 });
 
 test('sender aborts cleanly while waiting for backpressure and emits file-abort', async () => {
   const channel = new MockDataChannel();
   const sender = new ChunkedSender(channel, { highWatermark: CHUNK_SIZE, lowWatermark: 0 });
+  connectReceiverMock(channel, sender);
   const sending = sender.send(new Uint8Array(CHUNK_SIZE * 3), { transferId: 'cancel-me' });
 
   while (binaryMessages(channel.messages).length === 0) {
@@ -186,19 +288,19 @@ test('sender aborts cleanly while waiting for backpressure and emits file-abort'
 
 test('sender sends file-abort after a channel send failure to release receiver buffers', async () => {
   const channel = new MockDataChannel();
+  const sender = new ChunkedSender(channel);
+  const peer = connectReceiverMock(channel, sender);
   const originalSend = channel.send.bind(channel);
   let chunksSent = 0;
   channel.send = (data) => {
     if (typeof data !== 'string' && ++chunksSent === 2) throw new Error('mock chunk send failure');
     originalSend(data);
   };
-  const sender = new ChunkedSender(channel);
   await assert.rejects(sender.send(new Uint8Array(CHUNK_SIZE * 2), { transferId: 'failed-send' }), /mock chunk send failure/);
+  await peer.flush();
   assert.equal(controlMessages(channel.messages).at(-1).type, MESSAGE_TYPES.FILE_ABORT);
 
-  const receiver = new ChunkedReceiver();
-  for (const message of channel.messages) await receiver.handle(message);
-  assert.equal(receiver.isReceiving, false);
+  assert.equal(peer.receiver.isReceiving, false);
 });
 
 test('receiver abort and disconnect discard partial chunks', async () => {
@@ -216,24 +318,24 @@ test('receiver abort and disconnect discard partial chunks', async () => {
   const receiver = new ChunkedReceiver();
 
   receiver.start(metadata);
-  receiver.addChunk(source.subarray(0, CHUNK_SIZE));
+  await receiver.addChunk(source.subarray(0, CHUNK_SIZE));
   assert.equal(receiver.progress.receivedBytes, CHUNK_SIZE);
   assert.deepEqual(await receiver.handle({ type: MESSAGE_TYPES.FILE_ABORT, transferId: 'partial', reason: 'cancelled' }), {
     aborted: true,
     reason: 'cancelled',
   });
   assert.equal(receiver.isReceiving, false);
-  assert.throws(() => receiver.addChunk(source.subarray(CHUNK_SIZE)), /no transfer is active/);
+  await assert.rejects(receiver.addChunk(source.subarray(CHUNK_SIZE)), /no transfer is active/);
 
   receiver.start(metadata);
-  receiver.addChunk(source.subarray(0, CHUNK_SIZE));
+  await receiver.addChunk(source.subarray(0, CHUNK_SIZE));
   receiver.disconnect();
   assert.equal(receiver.isReceiving, false);
   assert.equal(receiver.progress, undefined);
-  assert.throws(() => receiver.addChunk(source.subarray(CHUNK_SIZE)), /no transfer is active/);
+  await assert.rejects(receiver.addChunk(source.subarray(CHUNK_SIZE)), /no transfer is active/);
 });
 
-test('receiver rejects malformed metadata and unexpected or incorrectly sized chunks', () => {
+test('receiver rejects malformed metadata and unexpected or incorrectly sized chunks', async () => {
   const receiver = new ChunkedReceiver();
   const metadata = {
     type: MESSAGE_TYPES.FILE_META,
@@ -243,19 +345,18 @@ test('receiver rejects malformed metadata and unexpected or incorrectly sized ch
     size: CHUNK_SIZE + 1,
     chunkSize: CHUNK_SIZE,
     chunkCount: 1,
-    sha256: '0'.repeat(64),
   };
   assert.throws(() => receiver.start(metadata), /chunk count does not match/);
-  assert.throws(() => receiver.addChunk(new Uint8Array(1)), /no transfer is active/);
+  await assert.rejects(receiver.addChunk(new Uint8Array(1)), /no transfer is active/);
 
   metadata.chunkCount = 2;
   receiver.start(metadata);
-  receiver.addChunk(new Uint8Array(CHUNK_SIZE));
+  await receiver.addChunk(new Uint8Array(CHUNK_SIZE));
   assert.throws(() => receiver.start({ ...metadata, transferId: 'unexpected-second-transfer' }), /already active/);
   assert.equal(receiver.isReceiving, false, 'unexpected metadata must discard an active partial transfer');
 
   receiver.start(metadata);
-  assert.throws(() => receiver.addChunk(new Uint8Array(1)), /unexpected size/);
+  await assert.rejects(receiver.addChunk(new Uint8Array(1)), /unexpected size/);
   assert.equal(receiver.isReceiving, false, 'invalid chunk must clear partial state');
 });
 

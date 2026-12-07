@@ -92,6 +92,15 @@ export class WebRtcClient {
     this.#activeSender?.abort(reason);
   }
 
+  sendFileControl(message) {
+    if (!this.isConnected) throw new Error('Connect to a peer before sending file control messages.');
+    this.#dataChannel.send(JSON.stringify(message));
+  }
+
+  handleFileControl(message) {
+    return this.#activeSender?.handleControlMessage(message) ?? false;
+  }
+
   close() {
     this.#activeSender?.abort('Connection closed.');
     const dataChannel = this.#dataChannel;

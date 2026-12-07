@@ -1,4 +1,8 @@
-import { ChunkedReceiver, MESSAGE_TYPES } from './protocol.js';
+import {
+  ChunkedReceiver,
+  MAX_IN_MEMORY_TRANSFER_SIZE,
+  MESSAGE_TYPES,
+} from './protocol.js';
 import { trimHistory } from './history.js';
 import { encodeQrMatrix } from './qr.js';
 import { applyConnectionState } from './ui-state.js';
@@ -14,6 +18,8 @@ const elements = Object.fromEntries([
   'transferPanel', 'transferConnectionStatus', 'transferConnectionStatusText', 'dropZone', 'fileInput', 'fileTransfer', 'fileName', 'fileMeta',
   'abortTransferButton', 'progressBar', 'transferStatus', 'transferSpeed', 'fileNotice',
   'receivedFiles', 'clipboardInput', 'sendClipboardButton', 'receivedClipboard',
+  'themeToggle', 'soundToggle', 'scanQrButton', 'stopScanButton', 'qrVideo',
+  'fileQueue', 'fileQueueList', 'saveToDiskButton', 'saveToDiskHint', 'transferHistory', 'toastRegion',
 ].map((id) => [id, document.getElementById(id)]));
 
 let client;
@@ -21,6 +27,92 @@ let receiver;
 let activeTransferDirection;
 let transferStartedAt;
 let currentReceiveMetadata;
+let sendQueue = [];
+let queueRunning = false;
+let pendingDiskWriter;
+let pendingIncomingMetadata;
+let scannerStream;
+let scannerFrame;
+let soundEnabled = false;
+let audioContext;
+let lastConnectionState = 'waiting';
+try { soundEnabled = localStorage.getItem('dropbeam-sound') === 'on'; } catch { /* Storage may be disabled. */ }
+
+function initTheme() {
+  let savedTheme;
+  try { savedTheme = localStorage.getItem('dropbeam-theme'); } catch { /* Storage may be disabled. */ }
+  const theme = ['light', 'dark'].includes(savedTheme)
+    ? savedTheme
+    : (window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+  document.documentElement.dataset.theme = theme;
+  updateThemeButton();
+}
+
+function updateThemeButton() {
+  const dark = document.documentElement.dataset.theme === 'dark';
+  elements.themeToggle.textContent = dark ? '☼' : '◐';
+  elements.themeToggle.setAttribute('aria-label', `Switch to ${dark ? 'light' : 'dark'} mode`);
+  elements.themeToggle.setAttribute('aria-pressed', String(dark));
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#121b26' : '#f3f7fb');
+}
+
+function setSoundButton() {
+  elements.soundToggle.setAttribute('aria-pressed', String(soundEnabled));
+  elements.soundToggle.setAttribute('aria-label', soundEnabled ? 'Mute notification sounds' : 'Enable notification sounds');
+  elements.soundToggle.textContent = soundEnabled ? '♪' : '♪̸';
+}
+
+function showToast(message) {
+  const toast = document.createElement('div');
+  toast.className = 'toast';
+  toast.textContent = message;
+  elements.toastRegion.append(toast);
+  window.setTimeout(() => toast.remove(), 3200);
+}
+
+function playChime() {
+  if (!soundEnabled) return;
+  try {
+    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContextClass) return;
+    audioContext ||= new AudioContextClass();
+    if (audioContext.state === 'suspended') void audioContext.resume();
+    const oscillator = audioContext.createOscillator();
+    const gain = audioContext.createGain();
+    oscillator.type = 'sine';
+    oscillator.frequency.value = 660;
+    gain.gain.setValueAtTime(0.0001, audioContext.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.035, audioContext.currentTime + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.0001, audioContext.currentTime + 0.16);
+    oscillator.connect(gain).connect(audioContext.destination);
+    oscillator.start();
+    oscillator.stop(audioContext.currentTime + 0.17);
+  } catch { /* Audio is optional and may be blocked by browser policy. */ }
+}
+
+function notify(message, { chime = false } = {}) {
+  showToast(message);
+  if (chime) playChime();
+}
+
+function addHistoryEntry({ direction, filename, size, shaStatus }) {
+  elements.transferHistory.querySelector('.history-empty')?.remove();
+  const item = document.createElement('li');
+  item.className = 'history-item';
+  item.dataset.status = shaStatus;
+  const detail = document.createElement('strong');
+  detail.textContent = `${direction} · ${filename}`;
+  const status = document.createElement('span');
+  status.textContent = `${bytesLabel(size)} · ${shaStatus}`;
+  item.append(detail, status);
+  elements.transferHistory.prepend(item);
+  while (elements.transferHistory.children.length > 50) elements.transferHistory.lastElementChild.remove();
+}
+
+initTheme();
+setSoundButton();
+elements.saveToDiskButton.hidden = typeof window.showSaveFilePicker !== 'function';
+elements.saveToDiskHint.hidden = elements.saveToDiskButton.hidden;
 
 function showError(error) {
   elements.errorMessage.textContent = error?.message || String(error || 'Something went wrong.');
@@ -33,13 +125,21 @@ function clearError() {
 }
 
 function setStatus(state) {
+  const previousState = lastConnectionState;
   state = applyConnectionState(state, elements, { hasActiveTransfer: Boolean(activeTransferDirection) });
+  lastConnectionState = state;
 
   if (state === 'connected') {
     elements.waitingHint.textContent = 'Connected. Your devices can now send files and text directly.';
+    if (previousState !== 'connected') notify('Peer connected.', { chime: true });
+    void processSendQueue();
   } else if (state === 'peer-disconnected') {
     elements.waitingHint.textContent = 'The other device disconnected. Create or join a room to connect again.';
     receiver?.disconnect();
+    if (pendingDiskWriter) void Promise.resolve(pendingDiskWriter.abort?.()).catch(() => {});
+    pendingDiskWriter = undefined;
+    pendingIncomingMetadata = undefined;
+    elements.saveToDiskButton.textContent = 'Save next incoming file to disk';
     currentReceiveMetadata = undefined;
     activeTransferDirection = undefined;
     elements.fileTransfer.hidden = true;
@@ -170,10 +270,19 @@ function bytesLabel(value) {
   return `${(value / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
-function speedLabel(bytes, startedAt) {
+function speedEtaLabel(bytes, total, startedAt) {
   const seconds = Math.max((performance.now() - startedAt) / 1000, 0.1);
   const rate = bytes / seconds;
-  return `${bytesLabel(rate)}/s`;
+  const speed = rate >= 1024 * 1024
+    ? `${(rate / (1024 * 1024)).toFixed(1)} MB/s`
+    : `${Math.max(1, rate / 1024).toFixed(0)} KB/s`;
+  const remainingSeconds = rate > 0 ? Math.ceil(Math.max(0, total - bytes) / rate) : 0;
+  const eta = remainingSeconds >= 3600
+    ? `${Math.floor(remainingSeconds / 3600)}h ${Math.floor((remainingSeconds % 3600) / 60)}m left`
+    : remainingSeconds >= 60
+      ? `${Math.floor(remainingSeconds / 60)}m ${remainingSeconds % 60}s left`
+      : `${remainingSeconds}s left`;
+  return `${speed} · ${eta}`;
 }
 
 function showProgress({ bytes, total, direction }) {
@@ -182,7 +291,7 @@ function showProgress({ bytes, total, direction }) {
   elements.progressBar.style.width = `${percentage}%`;
   elements.progressBar.parentElement.setAttribute('aria-valuenow', String(percentage));
   elements.transferStatus.textContent = `${direction === 'send' ? 'Sending' : 'Receiving'} · ${bytesLabel(bytes)} of ${bytesLabel(total)}`;
-  elements.transferSpeed.textContent = speedLabel(bytes, transferStartedAt);
+  elements.transferSpeed.textContent = speedEtaLabel(bytes, total, transferStartedAt);
 }
 
 function updateReceiveProgress(progress) {
@@ -239,9 +348,12 @@ function addReceivedFile({ filename, blob }) {
     }
   }, 60_000);
   elements.fileNotice.textContent = `${filename} received and verified. Use Download if your browser did not start it automatically.`;
+  addHistoryEntry({ direction: 'Received', filename, size: blob.size, shaStatus: 'Verified' });
+  notify(`${filename} received. SHA-256 verified.`, { chime: true });
   elements.fileTransfer.hidden = true;
   activeTransferDirection = undefined;
   currentReceiveMetadata = undefined;
+  void processSendQueue();
 }
 
 function addReceivedClipboard(message) {
@@ -261,12 +373,13 @@ function addReceivedClipboard(message) {
   copy.className = 'button button-small button-secondary';
   copy.textContent = 'Copy';
   copy.addEventListener('click', async () => {
-    await copyText(message.text, textArea, copy);
+    if (await copyText(message.text, textArea, copy)) notify('Clipboard text copied.', { chime: true });
   });
   footer.append(status, copy);
   item.append(textArea, footer);
   elements.receivedClipboard.prepend(item);
   trimHistory(elements.receivedClipboard, 20);
+  notify('Text received from your peer.');
 }
 
 async function handlePeerData(data) {
@@ -274,38 +387,179 @@ async function handlePeerData(data) {
   if (typeof data === 'string') {
     try { parsedControl = JSON.parse(data); } catch { parsedControl = undefined; }
   }
-  if (parsedControl?.type === MESSAGE_TYPES.FILE_META) {
-    currentReceiveMetadata = parsedControl;
-    elements.fileNotice.textContent = '';
-    elements.fileName.textContent = parsedControl.filename;
-    elements.fileMeta.textContent = `${bytesLabel(parsedControl.size)} · incoming`;
-    elements.abortTransferButton.hidden = true;
+  if ([MESSAGE_TYPES.FILE_READY, MESSAGE_TYPES.FILE_CHUNK_ACK].includes(parsedControl?.type)) {
+    client?.handleFileControl(parsedControl);
+    return;
   }
+  if (parsedControl?.type === MESSAGE_TYPES.FILE_ABORT && client?.handleFileControl(parsedControl)) return;
+
+  if (parsedControl?.type === MESSAGE_TYPES.FILE_META) {
+    const writer = pendingDiskWriter;
+    pendingDiskWriter = undefined;
+    if (parsedControl.size > MAX_IN_MEMORY_TRANSFER_SIZE && !writer) {
+      if (typeof window.showSaveFilePicker !== 'function') {
+        const reason = 'This file is larger than 128 MiB. This browser does not support direct-to-disk saving.';
+        client?.sendFileControl({ type: MESSAGE_TYPES.FILE_ABORT, transferId: parsedControl.transferId, reason });
+        showError(new Error(reason));
+        return;
+      }
+      pendingIncomingMetadata = parsedControl;
+      currentReceiveMetadata = parsedControl;
+      activeTransferDirection = 'receive';
+      elements.fileTransfer.hidden = false;
+      elements.fileName.textContent = parsedControl.filename;
+      elements.fileMeta.textContent = `${bytesLabel(parsedControl.size)} · incoming · disk save required`;
+      elements.transferStatus.textContent = 'Waiting for save destination';
+      elements.transferSpeed.textContent = '';
+      elements.progressBar.style.width = '0%';
+      elements.progressBar.parentElement.setAttribute('aria-valuenow', '0');
+      elements.abortTransferButton.hidden = false;
+      elements.abortTransferButton.disabled = false;
+      elements.saveToDiskButton.textContent = 'Choose destination for incoming file';
+      notify('Choose where to save this large incoming file to continue.');
+      return;
+    }
+    startIncomingFile(parsedControl, writer);
+    return;
+  }
+
   let result;
   try {
     result = await receiver.handle(data);
   } catch (error) {
     if (activeTransferDirection === 'receive' || parsedControl?.type === MESSAGE_TYPES.FILE_META) {
+      const transferId = currentReceiveMetadata?.transferId;
+      if (transferId) {
+        client?.sendFileControl({ type: MESSAGE_TYPES.FILE_ABORT, transferId, reason: error.message });
+      }
       currentReceiveMetadata = undefined;
+      pendingIncomingMetadata = undefined;
       activeTransferDirection = undefined;
       elements.fileTransfer.hidden = true;
       elements.fileNotice.textContent = `Transfer failed: ${error.message}`;
+      elements.saveToDiskButton.textContent = pendingDiskWriter
+        ? 'Destination ready for next incoming file'
+        : 'Save next incoming file to disk';
+      void processSendQueue();
     }
     throw error;
   }
+  if (result?.type === MESSAGE_TYPES.FILE_CHUNK_ACK) {
+    client?.sendFileControl({ type: result.type, transferId: result.transferId, chunkIndex: result.chunkIndex });
+    return;
+  }
   if (result?.blob instanceof Blob) {
     addReceivedFile(result);
+  } else if (result?.savedToDisk) {
+    elements.fileNotice.textContent = `${result.filename} saved to disk and SHA-256 verified.`;
+    elements.fileTransfer.hidden = true;
+    elements.saveToDiskButton.textContent = pendingDiskWriter
+      ? 'Destination ready for next incoming file'
+      : 'Save next incoming file to disk';
+    addHistoryEntry({ direction: 'Received', filename: result.filename, size: result.size, shaStatus: 'Verified' });
+    notify(`${result.filename} saved and verified.`, { chime: true });
+    activeTransferDirection = undefined;
+    currentReceiveMetadata = undefined;
+    void processSendQueue();
   } else if (result?.type === MESSAGE_TYPES.CLIPBOARD_TEXT) {
     addReceivedClipboard(result);
   } else if (parsedControl?.type === MESSAGE_TYPES.FILE_ABORT) {
     currentReceiveMetadata = undefined;
+    pendingIncomingMetadata = undefined;
     activeTransferDirection = undefined;
     elements.fileTransfer.hidden = true;
+    elements.abortTransferButton.hidden = true;
+    elements.abortTransferButton.disabled = true;
     elements.fileNotice.textContent = parsedControl.reason || 'The sender cancelled this transfer.';
+    void processSendQueue();
   }
 }
 
-async function sendSelectedFile(file) {
+function startIncomingFile(metadata, writer) {
+  currentReceiveMetadata = metadata;
+  pendingIncomingMetadata = undefined;
+  elements.fileNotice.textContent = '';
+  elements.fileName.textContent = metadata.filename;
+  elements.fileMeta.textContent = `${bytesLabel(metadata.size)} · incoming`;
+  elements.abortTransferButton.hidden = true;
+  elements.fileTransfer.hidden = false;
+  activeTransferDirection = 'receive';
+  transferStartedAt = performance.now();
+  try {
+    receiver.start(metadata, { writable: writer });
+    client?.sendFileControl({ type: MESSAGE_TYPES.FILE_READY, transferId: metadata.transferId });
+    if (writer) {
+      elements.saveToDiskButton.textContent = 'Save to disk enabled for this file';
+      notify('Incoming file will stream directly to disk.');
+    }
+  } catch (error) {
+    receiver.disconnect();
+    currentReceiveMetadata = undefined;
+    activeTransferDirection = undefined;
+    if (writer) void Promise.resolve(writer.abort?.()).catch(() => {});
+    elements.saveToDiskButton.textContent = pendingDiskWriter
+      ? 'Destination ready for next incoming file'
+      : 'Save next incoming file to disk';
+    client?.sendFileControl({ type: MESSAGE_TYPES.FILE_ABORT, transferId: metadata.transferId, reason: error.message });
+    showError(error);
+  }
+}
+
+function renderQueue() {
+  elements.fileQueue.hidden = sendQueue.length === 0;
+  elements.fileQueueList.replaceChildren();
+  for (const job of sendQueue.slice(-50)) {
+    const item = document.createElement('li');
+    item.className = 'queue-item';
+    item.dataset.status = job.status;
+    const name = document.createElement('strong');
+    name.textContent = job.filename;
+    const status = document.createElement('span');
+    status.textContent = job.status;
+    item.append(name, status);
+    elements.fileQueueList.append(item);
+  }
+}
+
+function queueFiles(files) {
+  const chosen = Array.from(files ?? []).filter((file) => file instanceof Blob);
+  if (!chosen.length) return;
+  if (sendQueue.filter((job) => job.status === 'Queued' || job.status === 'Sending').length + chosen.length > 100) {
+    showError(new Error('The send queue is limited to 100 pending files.'));
+    return;
+  }
+  sendQueue.push(...chosen.map((file) => ({ file, filename: file.name, size: file.size, status: 'Queued' })));
+  const completedJobs = sendQueue.filter((job) => job.status === 'Done' || job.status === 'Failed');
+  while (completedJobs.length > 200) {
+    const expired = completedJobs.shift();
+    sendQueue.splice(sendQueue.indexOf(expired), 1);
+  }
+  renderQueue();
+  if (!client?.isConnected) showToast('Files queued. They will send after a peer connects.');
+  else void processSendQueue();
+}
+
+async function processSendQueue() {
+  if (queueRunning || !client?.isConnected || activeTransferDirection) return;
+  queueRunning = true;
+  try {
+    for (const job of sendQueue) {
+      if (job.status !== 'Queued') continue;
+      if (!client?.isConnected) break;
+      if (activeTransferDirection) break;
+      job.status = 'Sending';
+      renderQueue();
+      await sendSelectedFile(job.file, job);
+      job.file = undefined;
+      renderQueue();
+    }
+  } finally {
+    queueRunning = false;
+    renderQueue();
+  }
+}
+
+async function sendSelectedFile(file, job) {
   if (!file || !client?.isConnected || activeTransferDirection) return;
   clearError();
   activeTransferDirection = 'send';
@@ -314,12 +568,13 @@ async function sendSelectedFile(file) {
   elements.fileTransfer.hidden = false;
   elements.abortTransferButton.hidden = false;
   elements.fileName.textContent = file.name;
-  elements.fileMeta.textContent = `${bytesLabel(file.size)} · preparing SHA-256`;
+  elements.fileMeta.textContent = `${bytesLabel(file.size)} · streaming SHA-256`;
+  elements.transferStatus.textContent = 'Waiting for receiver…';
   elements.progressBar.style.width = '0%';
   elements.progressBar.parentElement.setAttribute('aria-valuenow', '0');
   elements.abortTransferButton.disabled = false;
   try {
-    await client.sendFile(file, {
+    const sentMetadata = await client.sendFile(file, {
       onProgress: ({ sentBytes, totalSize }) => {
         if (activeTransferDirection !== 'send') return;
         showProgress({ bytes: sentBytes, total: totalSize, direction: 'send' });
@@ -330,17 +585,125 @@ async function sendSelectedFile(file) {
     elements.transferStatus.textContent = 'Sent · SHA-256 included';
     elements.transferSpeed.textContent = '';
     elements.fileNotice.textContent = `${file.name} sent. The receiver verifies its SHA-256 digest before download.`;
+    addHistoryEntry({ direction: 'Sent', filename: file.name, size: file.size, shaStatus: `SHA-256 ${sentMetadata.sha256.slice(0, 12)}…` });
+    if (job) job.status = 'Done';
   } catch (error) {
     if (error.message !== 'Transfer cancelled by sender.') showError(error);
     elements.transferStatus.textContent = 'Transfer stopped';
+    if (job) job.status = 'Failed';
   } finally {
     activeTransferDirection = undefined;
     elements.abortTransferButton.disabled = true;
-    elements.fileInput.value = '';
+  }
+}
+
+async function armDiskWriter() {
+  if (!window.showSaveFilePicker) {
+    showToast('Direct-to-disk saving is not available in this browser.');
+    return;
+  }
+  try {
+    const handle = await window.showSaveFilePicker({ suggestedName: 'dropbeam-file' });
+    if (pendingDiskWriter) void Promise.resolve(pendingDiskWriter.abort?.()).catch(() => {});
+    const writer = await handle.createWritable();
+    if (pendingIncomingMetadata) {
+      const metadata = pendingIncomingMetadata;
+      startIncomingFile(metadata, writer);
+    } else {
+      pendingDiskWriter = writer;
+      elements.saveToDiskButton.textContent = 'Destination ready for next incoming file';
+      showToast('Next incoming file will stream directly to disk.');
+    }
+  } catch (error) {
+    if (error.name !== 'AbortError') showError(error);
+  }
+}
+
+function stopQrScanner() {
+  if (scannerFrame) cancelAnimationFrame(scannerFrame);
+  scannerFrame = undefined;
+  scannerStream?.getTracks().forEach((track) => track.stop());
+  scannerStream = undefined;
+  elements.qrVideo.srcObject = null;
+  elements.qrVideo.hidden = true;
+  elements.stopScanButton.hidden = true;
+  elements.scanQrButton.hidden = false;
+}
+
+async function startQrScanner() {
+  if (!window.BarcodeDetector) {
+    showToast('QR scanning is unavailable here. Enter the six-character room code instead.');
+    return;
+  }
+  if (!navigator.mediaDevices?.getUserMedia) {
+    showToast('Camera access is unavailable. Enter the six-character room code instead.');
+    return;
+  }
+  try {
+    const detector = new window.BarcodeDetector({ formats: ['qr_code'] });
+    scannerStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+    elements.qrVideo.srcObject = scannerStream;
+    elements.qrVideo.hidden = false;
+    elements.scanQrButton.hidden = true;
+    elements.stopScanButton.hidden = false;
+    await elements.qrVideo.play();
+
+    const scan = async () => {
+      if (!scannerStream) return;
+      try {
+        const codes = await detector.detect(elements.qrVideo);
+        if (codes.length) {
+          const raw = codes[0].rawValue;
+          let roomCode = raw;
+          try { roomCode = new URL(raw).searchParams.get('room') || raw; } catch { /* A raw room code is valid input. */ }
+          roomCode = normalizeRoomCode(roomCode);
+          if (ROOM_CODE_PATTERN.test(roomCode)) {
+            stopQrScanner();
+            elements.roomCodeInput.value = roomCode;
+            elements.joinForm.requestSubmit();
+            return;
+          }
+          stopQrScanner();
+          showToast('That QR code is not a DropBeam room link.');
+          return;
+        }
+      } catch (error) {
+        stopQrScanner();
+        showToast(`Could not scan QR code: ${error.message}`);
+        return;
+      }
+      scannerFrame = requestAnimationFrame(scan);
+    };
+    scannerFrame = requestAnimationFrame(scan);
+  } catch (error) {
+    stopQrScanner();
+    if (error.name !== 'NotAllowedError' && error.name !== 'AbortError') showToast(`Camera unavailable: ${error.message}`);
+    else showToast('Camera permission was not granted. Enter the room code instead.');
   }
 }
 
 elements.dismissError.addEventListener('click', clearError);
+elements.themeToggle.addEventListener('click', () => {
+  const nextTheme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+  document.documentElement.dataset.theme = nextTheme;
+  try { localStorage.setItem('dropbeam-theme', nextTheme); } catch { /* Theme still applies for this page. */ }
+  updateThemeButton();
+});
+elements.soundToggle.addEventListener('click', () => {
+  soundEnabled = !soundEnabled;
+  try { localStorage.setItem('dropbeam-sound', soundEnabled ? 'on' : 'off'); } catch { /* Setting remains active for this page. */ }
+  setSoundButton();
+  if (soundEnabled) {
+    try {
+      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+      if (AudioContextClass) {
+        audioContext ||= new AudioContextClass();
+        void audioContext.resume();
+      }
+    } catch { /* Sound remains optional. */ }
+    showToast('Notification sounds enabled.');
+  } else showToast('Notification sounds muted.');
+});
 elements.createRoomButton.addEventListener('click', () => {
   const roomCode = makeRoomCode();
   elements.roomCodeInput.value = roomCode;
@@ -365,7 +728,10 @@ elements.copyCodeButton.addEventListener('click', () => {
 elements.copyLinkButton.addEventListener('click', () => {
   void copyText(elements.shareUrlInput.value, elements.shareUrlInput, elements.copyLinkButton);
 });
-elements.fileInput.addEventListener('change', () => void sendSelectedFile(elements.fileInput.files?.[0]));
+elements.fileInput.addEventListener('change', () => {
+  queueFiles(elements.fileInput.files);
+  elements.fileInput.value = '';
+});
 elements.dropZone.addEventListener('keydown', (event) => {
   if (event.key === 'Enter' || event.key === ' ') {
     event.preventDefault();
@@ -384,15 +750,35 @@ for (const eventName of ['dragleave', 'drop']) {
     elements.dropZone.classList.remove('dragging');
   });
 }
-elements.dropZone.addEventListener('drop', (event) => void sendSelectedFile(event.dataTransfer?.files?.[0]));
+elements.dropZone.addEventListener('drop', (event) => queueFiles(event.dataTransfer?.files));
+elements.saveToDiskButton.addEventListener('click', () => void armDiskWriter());
+elements.scanQrButton.addEventListener('click', () => void startQrScanner());
+elements.stopScanButton.addEventListener('click', stopQrScanner);
+window.addEventListener('pagehide', () => {
+  stopQrScanner();
+  if (pendingDiskWriter) void Promise.resolve(pendingDiskWriter.abort?.()).catch(() => {});
+  if (audioContext) void audioContext.close().catch(() => {});
+});
 elements.abortTransferButton.addEventListener('click', () => {
   if (activeTransferDirection === 'send') client?.abortFileTransfer('Transfer cancelled by sender.');
+  else if (activeTransferDirection === 'receive' && pendingIncomingMetadata) {
+    const metadata = pendingIncomingMetadata;
+    pendingIncomingMetadata = undefined;
+    currentReceiveMetadata = undefined;
+    activeTransferDirection = undefined;
+    elements.fileTransfer.hidden = true;
+    elements.fileNotice.textContent = 'Incoming transfer declined.';
+    elements.abortTransferButton.disabled = true;
+    client?.sendFileControl({ type: MESSAGE_TYPES.FILE_ABORT, transferId: metadata.transferId, reason: 'Recipient declined the transfer.' });
+    void processSendQueue();
+  }
 });
 elements.sendClipboardButton.addEventListener('click', () => {
   clearError();
   try {
     client?.sendClipboardText(elements.clipboardInput.value);
     elements.clipboardInput.value = '';
+    notify('Text sent to your peer.');
   } catch (error) {
     showError(error);
   }
