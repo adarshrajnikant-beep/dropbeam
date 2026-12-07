@@ -1,0 +1,199 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { after, before, test } from 'node:test';
+import WebSocket from 'ws';
+import { RoomManager, isValidRoomCode } from '../server/rooms.js';
+import { createSignalingServer } from '../server/index.js';
+
+const ROOM = 'ABCD23';
+const DUPLICATE_ROOM = 'BCDE23';
+const RELAY_ROOM = 'CDEF23';
+const CLEANUP_ROOM = 'DEFG23';
+
+let app;
+let baseUrl;
+let wsUrl;
+const clients = new Set();
+
+async function connect() {
+  const socket = new WebSocket(wsUrl);
+  clients.add(socket);
+  socket.on('close', () => clients.delete(socket));
+  socket.__pendingMessages = [];
+  socket.__messageWaiters = [];
+  socket.on('message', (data) => {
+    try {
+      const message = JSON.parse(data.toString());
+      const waiter = socket.__messageWaiters.shift();
+      if (waiter) waiter.resolve(message);
+      else socket.__pendingMessages.push(message);
+    } catch {
+      // Signaling responses are expected to be JSON.
+    }
+  });
+  socket.on('close', () => {
+    for (const waiter of socket.__messageWaiters.splice(0)) {
+      waiter.reject(new Error('Socket closed before receiving a message'));
+    }
+  });
+  await once(socket, 'open');
+  return socket;
+}
+
+function nextMessage(socket) {
+  if (socket.__pendingMessages.length) return Promise.resolve(socket.__pendingMessages.shift());
+  return new Promise((resolve, reject) => {
+    socket.__messageWaiters.push({ resolve, reject });
+  });
+}
+
+async function closeClient(socket) {
+  if (socket.readyState === WebSocket.CLOSED) return;
+  const closed = once(socket, 'close');
+  socket.close();
+  await closed;
+}
+
+before(async () => {
+  app = createSignalingServer();
+  app.server.listen(0, '127.0.0.1');
+  await once(app.server, 'listening');
+  const address = app.server.address();
+  baseUrl = `http://127.0.0.1:${address.port}`;
+  wsUrl = `ws://127.0.0.1:${address.port}`;
+});
+
+after(async () => {
+  await Promise.all([...clients].map(closeClient));
+  await new Promise((resolve, reject) => {
+    app.webSocketServer.close((error) => error ? reject(error) : resolve());
+    app.server.close();
+  });
+});
+
+test('room manager validates codes and supports create, join, peer lookup, and removal', () => {
+  const rooms = new RoomManager();
+  const first = {};
+  const second = {};
+
+  assert.equal(isValidRoomCode(ROOM), true);
+  assert.equal(isValidRoomCode('ABCI23'), false);
+  assert.deepEqual(rooms.create('abc123', first), { ok: false, code: 'MALFORMED_ROOM_CODE' });
+  assert.deepEqual(rooms.create(ROOM, first), { ok: true, roomCode: ROOM });
+  assert.deepEqual(rooms.join(ROOM, second), { ok: true, roomCode: ROOM });
+  assert.equal(rooms.getPeer(first), second);
+  assert.equal(rooms.getPeer(second), first);
+  assert.deepEqual(rooms.remove(first), { roomCode: ROOM, peer: second });
+  assert.equal(rooms.hasRoom(ROOM), false);
+  assert.equal(rooms.getRoomCode(second), undefined);
+});
+
+test('health endpoint returns JSON status', async () => {
+  const response = await fetch(`${baseUrl}/health`);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { status: 'ok' });
+});
+
+test('a peer can create a room and a second peer can join it', async () => {
+  const first = await connect();
+  const second = await connect();
+
+  first.send(JSON.stringify({ type: 'create', roomCode: ROOM }));
+  assert.deepEqual(await nextMessage(first), { type: 'room-created', roomCode: ROOM });
+
+  second.send(JSON.stringify({ type: 'join', roomCode: ROOM }));
+  assert.deepEqual(await nextMessage(second), { type: 'room-joined', roomCode: ROOM });
+  assert.deepEqual(await nextMessage(first), { type: 'peer-joined', roomCode: ROOM });
+});
+
+test('malformed and unknown room codes return clear error codes', async () => {
+  const socket = await connect();
+
+  socket.send(JSON.stringify({ type: 'join', roomCode: 'abc123' }));
+  assert.deepEqual(await nextMessage(socket), {
+    type: 'error',
+    code: 'MALFORMED_ROOM_CODE',
+    message: 'Room code must be six uppercase characters from A-H, J-N, P-Z, or 2-9.',
+  });
+
+  socket.send(JSON.stringify({ type: 'join', roomCode: 'ZZZZ99' }));
+  assert.deepEqual(await nextMessage(socket), {
+    type: 'error',
+    code: 'ROOM_NOT_FOUND',
+    message: 'That room does not exist or has expired.',
+  });
+});
+
+test('duplicate room creation and a third peer are rejected without replacing peers', async () => {
+  const first = await connect();
+  const second = await connect();
+  const third = await connect();
+
+  first.send(JSON.stringify({ type: 'create', roomCode: DUPLICATE_ROOM }));
+  assert.equal((await nextMessage(first)).type, 'room-created');
+  second.send(JSON.stringify({ type: 'create', roomCode: DUPLICATE_ROOM }));
+  assert.equal((await nextMessage(second)).code, 'ROOM_EXISTS');
+  second.send(JSON.stringify({ type: 'join', roomCode: DUPLICATE_ROOM }));
+  assert.equal((await nextMessage(second)).type, 'room-joined');
+  second.send(JSON.stringify({ type: 'create', roomCode: 'EFGH23' }));
+  assert.equal((await nextMessage(second)).code, 'ALREADY_IN_ROOM');
+  third.send(JSON.stringify({ type: 'join', roomCode: DUPLICATE_ROOM }));
+  assert.equal((await nextMessage(third)).code, 'ROOM_FULL');
+
+  const offer = { type: 'offer', data: { type: 'offer', sdp: 'sample-sdp' } };
+  first.send(JSON.stringify(offer));
+  assert.deepEqual(await nextMessage(second), offer);
+  assert.equal(third.__pendingMessages.length, 0);
+});
+
+test('offer, answer, and ICE are relayed only to the other peer', async () => {
+  const first = await connect();
+  const second = await connect();
+  const outsider = await connect();
+
+  first.send(JSON.stringify({ type: 'create', roomCode: RELAY_ROOM }));
+  await nextMessage(first);
+  second.send(JSON.stringify({ type: 'join', roomCode: RELAY_ROOM }));
+  await nextMessage(second);
+  await nextMessage(first);
+
+  for (const signal of [
+    { type: 'offer', data: { type: 'offer', sdp: 'offer-sdp' } },
+    { type: 'answer', data: { type: 'answer', sdp: 'answer-sdp' } },
+    { type: 'ice', data: { candidate: 'candidate-line' } },
+  ]) {
+    first.send(JSON.stringify(signal));
+    assert.deepEqual(await nextMessage(second), signal);
+  }
+
+  second.send(JSON.stringify({ type: 'ice', data: { candidate: 'return-candidate' } }));
+  assert.deepEqual(await nextMessage(first), { type: 'ice', data: { candidate: 'return-candidate' } });
+
+  outsider.send(JSON.stringify({ type: 'offer', data: { type: 'offer', sdp: 'no-room' } }));
+  assert.equal((await nextMessage(outsider)).code, 'NOT_IN_ROOM');
+});
+
+test('disconnect notifies the remaining peer and removes room state', async () => {
+  const first = await connect();
+  const second = await connect();
+
+  first.send(JSON.stringify({ type: 'create', roomCode: CLEANUP_ROOM }));
+  await nextMessage(first);
+  second.send(JSON.stringify({ type: 'join', roomCode: CLEANUP_ROOM }));
+  await nextMessage(second);
+  await nextMessage(first);
+
+  await closeClient(second);
+  assert.deepEqual(await nextMessage(first), { type: 'peer-disconnected', roomCode: CLEANUP_ROOM });
+  assert.equal(app.rooms.hasRoom(CLEANUP_ROOM), false);
+  assert.equal(app.rooms.getRoomCode(first), undefined);
+});
+
+test('invalid JSON and unsupported message types are rejected', async () => {
+  const socket = await connect();
+
+  socket.send('{');
+  assert.equal((await nextMessage(socket)).code, 'INVALID_MESSAGE');
+  socket.send(JSON.stringify({ type: 'clipboard', data: 'not relayed by signaling' }));
+  assert.equal((await nextMessage(socket)).code, 'UNKNOWN_MESSAGE_TYPE');
+});
