@@ -82,6 +82,10 @@ class MockPeerConnection extends EventTarget {
   async setRemoteDescription(description) { this.remoteDescription = description; }
   async addIceCandidate(candidate) { this.addedCandidates.push(candidate); }
   close() { this.connectionState = 'closed'; }
+  changeIceState(state) {
+    this.iceConnectionState = state;
+    this.dispatchEvent(new Event('iceconnectionstatechange'));
+  }
   emitCandidate(candidate) {
     const event = new Event('icecandidate');
     Object.defineProperty(event, 'candidate', { value: candidate });
@@ -145,6 +149,8 @@ test('room creator offers after a peer joins and sends file and clipboard data o
     const peerConnection = MockPeerConnection.instances[0];
     assert.deepEqual(peerConnection.iceServers, [
       { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'stun:stun1.l.google.com:19302' },
+      { urls: 'stun:stun2.l.google.com:19302' },
       { urls: 'turn:relay.example', username: 'user', credential: 'secret' },
     ]);
     peerConnection.emitCandidate({ candidate: 'candidate-line' });
@@ -191,6 +197,70 @@ test('signaling socket close transitions the client to peer-disconnected', async
     socket.close();
     assert.equal(statuses.at(-1), 'peer-disconnected');
     assert.ok(errors.some((message) => message.includes('Signaling connection closed')));
+    client.close();
+  } finally {
+    restore();
+  }
+});
+
+test('signaling socket close keeps an already-open peer-to-peer DataChannel connected', async () => {
+  const restore = installMocks();
+  try {
+    const statuses = [];
+    const errors = [];
+    const client = new WebRtcClient({
+      onStatus: (status) => statuses.push(status),
+      onError: (error) => errors.push(error.message),
+    });
+    const creating = client.createRoom('ABC234');
+    await until(() => MockWebSocket.instances.length === 1);
+    const socket = MockWebSocket.instances[0];
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    socket.receive({ type: 'room-created', roomCode: 'ABC234' });
+    await creating;
+
+    socket.receive({ type: 'peer-joined', roomCode: 'ABC234' });
+    await until(() => socket.sent.some((message) => message.type === 'offer'));
+    const peerConnection = MockPeerConnection.instances[0];
+    const channel = peerConnection.dataChannel;
+    channel.open();
+    assert.equal(client.isConnected, true);
+
+    socket.close();
+    assert.equal(client.isConnected, true);
+    assert.equal(channel.readyState, 'open');
+    assert.equal(peerConnection.connectionState, 'new');
+    assert.equal(statuses.at(-1), 'connected');
+    assert.ok(errors.some((message) => message.includes('remains connected')));
+
+    channel.close();
+    assert.equal(client.isConnected, false);
+    assert.equal(statuses.at(-1), 'peer-disconnected');
+    client.close();
+  } finally {
+    restore();
+  }
+});
+
+test('failed ICE state closes the peer session and reports peer-disconnected', async () => {
+  const restore = installMocks();
+  try {
+    const statuses = [];
+    const client = new WebRtcClient({ onStatus: (status) => statuses.push(status) });
+    const creating = client.createRoom('ABC234');
+    await until(() => MockWebSocket.instances.length === 1);
+    const socket = MockWebSocket.instances[0];
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    socket.receive({ type: 'room-created', roomCode: 'ABC234' });
+    await creating;
+    socket.receive({ type: 'peer-joined', roomCode: 'ABC234' });
+    await until(() => socket.sent.some((message) => message.type === 'offer'));
+
+    const peerConnection = MockPeerConnection.instances[0];
+    peerConnection.changeIceState('failed');
+    assert.equal(client.isConnected, false);
+    assert.equal(peerConnection.dataChannel.readyState, 'closed');
+    assert.equal(statuses.at(-1), 'peer-disconnected');
     client.close();
   } finally {
     restore();

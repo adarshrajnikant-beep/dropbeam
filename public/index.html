@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#f3f7fb">
     <meta name="description" content="Send files and clipboard text directly between your devices with DropBeam.">
+    <meta name="author" content="Adarsh Raj">
     <title>DropBeam — private device transfer</title>
     <link rel="stylesheet" href="/styles.css">
     <script src="/js/turn-config.js"></script>
@@ -146,11 +147,55 @@
           </div>
           <p class="transfer-footnote">File chunks are checked with SHA-256 before a received file is marked verified.</p>
         </section>
+
+        <section class="info-section" aria-labelledby="howItWorksHeading">
+          <div class="section-heading info-heading">
+            <div>
+              <p class="step-label">A simpler handoff</p>
+              <h2 id="howItWorksHeading">How it works</h2>
+            </div>
+          </div>
+          <ol class="steps-grid">
+            <li class="info-card">
+              <span class="info-number" aria-hidden="true">01</span>
+              <h3>Create a room</h3>
+              <p>Start a temporary room on either device. No account is needed.</p>
+            </li>
+            <li class="info-card">
+              <span class="info-number" aria-hidden="true">02</span>
+              <h3>Scan or enter the code</h3>
+              <p>Use the QR code or type the six-character room code on your other device.</p>
+            </li>
+            <li class="info-card">
+              <span class="info-number" aria-hidden="true">03</span>
+              <h3>Transfer peer to peer</h3>
+              <p>Send files and text directly between devices over an encrypted connection.</p>
+            </li>
+          </ol>
+        </section>
+
+        <section class="info-section security-section" aria-labelledby="privacyHeading">
+          <div class="section-heading info-heading">
+            <div>
+              <p class="step-label">Private by design</p>
+              <h2 id="privacyHeading">Privacy &amp; security</h2>
+            </div>
+          </div>
+          <ul class="security-grid">
+            <li class="security-item"><span aria-hidden="true">✓</span><div><h3>Zero login</h3><p>Start a transfer without creating an account.</p></div></li>
+            <li class="security-item"><span aria-hidden="true">↗</span><div><h3>Direct WebRTC</h3><p>Peer data uses WebRTC DTLS encryption in transit.</p></div></li>
+            <li class="security-item"><span aria-hidden="true">⌁</span><div><h3>No server file storage</h3><p>The signaling server coordinates peers; it does not store transfer files.</p></div></li>
+            <li class="security-item"><span aria-hidden="true">✓</span><div><h3>SHA-256 check</h3><p>Received files are verified before they are marked complete.</p></div></li>
+          </ul>
+        </section>
       </main>
 
       <footer class="page-footer">
-        <span>DropBeam</span>
-        <span>Private by design · No login required</span>
+        <div class="footer-branding">
+          <strong>Built by Adarsh Raj</strong>
+          <span>DropBeam — Direct P2P File &amp; Text Transfer</span>
+        </div>
+        <a href="https://github.com/adarshrajnikant-beep/dropbeam" target="_blank" rel="noreferrer">GitHub repository <span aria-hidden="true">↗</span></a>
       </footer>
     </div>
   </body>

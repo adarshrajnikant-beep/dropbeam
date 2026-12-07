@@ -157,6 +157,29 @@ test('WebSocket payloads above the 64 KiB signaling limit are closed', async () 
   assert.equal(code, 1009);
 });
 
+test('signaling heartbeat pings idle sockets and terminates peers that miss pong', async () => {
+  const heartbeatApp = createSignalingServer({ heartbeatIntervalMs: 20 });
+  heartbeatApp.server.listen(0, '127.0.0.1');
+  await once(heartbeatApp.server, 'listening');
+  const heartbeatClient = new WebSocket(`ws://127.0.0.1:${heartbeatApp.server.address().port}`);
+  heartbeatClient.on('error', () => {});
+  try {
+    await once(heartbeatClient, 'open');
+    const serverSocket = [...heartbeatApp.webSocketServer.clients][0];
+    heartbeatClient.pong = () => {};
+    const pingReceived = once(heartbeatClient, 'ping');
+    await pingReceived;
+    const closed = once(heartbeatClient, 'close');
+    const [code] = await closed;
+    assert.equal(code, 1006);
+    assert.notEqual(serverSocket.readyState, WebSocket.OPEN);
+  } finally {
+    if (heartbeatClient.readyState !== WebSocket.CLOSED) heartbeatClient.terminate();
+    await new Promise((resolve) => heartbeatApp.webSocketServer.close(resolve));
+    await new Promise((resolve, reject) => heartbeatApp.server.close((error) => error ? reject(error) : resolve()));
+  }
+});
+
 test('a peer can create a room and a second peer can join it', async () => {
   const first = await connect();
   const second = await connect();

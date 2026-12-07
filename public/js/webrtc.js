@@ -1,16 +1,20 @@
 import { ChunkedSender, createClipboardTextMessage } from './protocol.js';
 
-const DEFAULT_STUN_SERVER = Object.freeze({ urls: 'stun:stun.l.google.com:19302' });
+const DEFAULT_STUN_SERVERS = Object.freeze([
+  Object.freeze({ urls: 'stun:stun.l.google.com:19302' }),
+  Object.freeze({ urls: 'stun:stun1.l.google.com:19302' }),
+  Object.freeze({ urls: 'stun:stun2.l.google.com:19302' }),
+]);
 
 function configuredIceServers(turnConfig) {
   const custom = turnConfig ?? globalThis.DROPBEAM_TURN_CONFIG;
-  if (!custom) return [DEFAULT_STUN_SERVER];
+  if (!custom) return [...DEFAULT_STUN_SERVERS];
   const additions = Array.isArray(custom)
     ? custom
     : Array.isArray(custom.iceServers)
       ? custom.iceServers
       : [custom];
-  return [DEFAULT_STUN_SERVER, ...additions];
+  return [...DEFAULT_STUN_SERVERS, ...additions];
 }
 
 export class WebRtcClient {
@@ -133,6 +137,10 @@ export class WebRtcClient {
     });
     socket.addEventListener('close', () => {
       if (this.#webSocket !== socket) return;
+      if (this.isConnected) {
+        this.#onError(new Error('Signaling connection closed. The current peer-to-peer transfer remains connected.'));
+        return;
+      }
       this.#handleDisconnect('Signaling connection closed.');
     });
 
@@ -210,10 +218,17 @@ export class WebRtcClient {
       }
     });
     peerConnection.addEventListener('connectionstatechange', () => {
-      if (peerConnection.connectionState === 'failed') {
+      if (peerConnection !== this.#peerConnection) return;
+      if (peerConnection.connectionState === 'failed' || peerConnection.connectionState === 'closed') {
         this.#handleDisconnect('Peer connection failed. Try joining the room again.');
       } else if (peerConnection.connectionState === 'connecting') {
         this.#onStatus('connecting');
+      }
+    });
+    peerConnection.addEventListener('iceconnectionstatechange', () => {
+      if (peerConnection !== this.#peerConnection) return;
+      if (peerConnection.iceConnectionState === 'failed' || peerConnection.iceConnectionState === 'closed') {
+        this.#handleDisconnect('Peer connection failed. Try joining the room again.');
       }
     });
     peerConnection.addEventListener('datachannel', (event) => this.#attachDataChannel(event.channel));
@@ -282,7 +297,9 @@ export class WebRtcClient {
     channel.addEventListener('close', () => {
       if (this.#dataChannel === channel) this.#handleDisconnect('Peer disconnected.');
     });
-    channel.addEventListener('error', () => this.#onError(new Error('The peer data channel encountered an error.')));
+    channel.addEventListener('error', () => {
+      if (this.#dataChannel === channel) this.#handleDisconnect('The peer data channel encountered an error.');
+    });
     if (channel.readyState === 'open') {
       this.#onStatus('connected');
       this.#onDataChannel(channel);

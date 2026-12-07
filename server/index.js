@@ -20,6 +20,7 @@ const CONTENT_TYPES = new Map([
 const MAX_ROOM_ACTIONS = 20;
 const ROOM_ACTION_WINDOW_MS = 60_000;
 const MAX_TRACKED_CLIENTS = 10_000;
+const HEARTBEAT_INTERVAL_MS = 25_000;
 
 function createRoomActionRateLimiter() {
   const attemptsByAddress = new Map();
@@ -228,11 +229,25 @@ function handleClientMessage(socket, rawData, rooms, request, allowRoomAction) {
   sendError(socket, 'UNKNOWN_MESSAGE_TYPE', 'Message type is not supported.');
 }
 
-export function createSignalingServer() {
+export function createSignalingServer({ heartbeatIntervalMs = HEARTBEAT_INTERVAL_MS } = {}) {
   const rooms = new RoomManager();
   const allowRoomAction = createRoomActionRateLimiter();
   const server = createServer(handleHttpRequest);
   const webSocketServer = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
+  const heartbeatInterval = setInterval(() => {
+    for (const socket of webSocketServer.clients) {
+      if (socket.isAlive === false || socket.readyState !== WebSocket.OPEN) {
+        socket.terminate();
+        continue;
+      }
+      socket.isAlive = false;
+      socket.ping();
+    }
+  }, heartbeatIntervalMs);
+  heartbeatInterval.unref();
+  const clearHeartbeat = () => clearInterval(heartbeatInterval);
+  server.once('close', clearHeartbeat);
+  webSocketServer.once('close', clearHeartbeat);
 
   server.on('upgrade', (request, socket, head) => {
     if (!isAllowedWebSocketOrigin(request)) {
@@ -245,6 +260,10 @@ export function createSignalingServer() {
   });
 
   webSocketServer.on('connection', (socket, request) => {
+    socket.isAlive = true;
+    socket.on('pong', () => {
+      socket.isAlive = true;
+    });
     socket.on('error', (error) => {
       console.warn('Signaling WebSocket error:', error.code ?? 'UNKNOWN');
     });
