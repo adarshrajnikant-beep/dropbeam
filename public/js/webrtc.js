@@ -17,6 +17,11 @@ function configuredIceServers(turnConfig) {
   return [...DEFAULT_STUN_SERVERS, ...additions];
 }
 
+function isKeepalive(data) {
+  if (typeof data !== 'string') return false;
+  try { return JSON.parse(data)?.type === 'keepalive'; } catch { return false; }
+}
+
 export class WebRtcClient {
   #onStatus;
   #onDataChannel;
@@ -34,6 +39,18 @@ export class WebRtcClient {
   #activeSender;
   #iceDisconnectTimer;
   #iceDisconnectGracePeriodMs;
+  #keepaliveTimer;
+  #reconnectTimer;
+  #reconnectAttempt = 0;
+  #reconnectBaseDelayMs;
+  #keepaliveIntervalMs;
+  #sessionToken;
+  #peerPresent = false;
+  #explicitlyLeft = false;
+  #offerInProgress = false;
+  #reconnecting = false;
+  #resumePending = false;
+  #restartRequested = false;
 
   constructor({
     onStatus = () => {},
@@ -43,6 +60,8 @@ export class WebRtcClient {
     onRoom = () => {},
     turnConfig,
     iceDisconnectGracePeriodMs = 5_000,
+    reconnectBaseDelayMs = 500,
+    keepaliveIntervalMs = 15_000,
   } = {}) {
     this.#onStatus = onStatus;
     this.#onDataChannel = onDataChannel;
@@ -51,6 +70,8 @@ export class WebRtcClient {
     this.#onRoom = onRoom;
     this.#turnConfig = turnConfig;
     this.#iceDisconnectGracePeriodMs = iceDisconnectGracePeriodMs;
+    this.#reconnectBaseDelayMs = reconnectBaseDelayMs;
+    this.#keepaliveIntervalMs = keepaliveIntervalMs;
   }
 
   get isConnected() {
@@ -106,16 +127,58 @@ export class WebRtcClient {
   }
 
   close() {
+    this.#explicitlyLeft = true;
+    clearTimeout(this.#reconnectTimer);
+    this.#reconnectTimer = undefined;
+    clearInterval(this.#keepaliveTimer);
+    this.#keepaliveTimer = undefined;
     this.#activeSender?.abort('Connection closed.');
     const dataChannel = this.#dataChannel;
     const peerConnection = this.#peerConnection;
     const webSocket = this.#webSocket;
+    if (webSocket?.readyState === WebSocket.OPEN && this.#sessionToken) {
+      try { webSocket.send(JSON.stringify({ type: 'leave' })); } catch { /* The server will clean up the socket. */ }
+    } else if (this.#sessionToken && typeof window !== 'undefined') {
+      try {
+        const leaveUrl = new URL('/leave', location.href);
+        void fetch(leaveUrl, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ sessionToken: this.#sessionToken }),
+          credentials: 'same-origin',
+          keepalive: true,
+        }).catch(() => {});
+      } catch { /* A page shutdown must not be blocked by leave cleanup. */ }
+    }
     this.#dataChannel = undefined;
     this.#peerConnection = undefined;
     this.#webSocket = undefined;
     dataChannel?.close();
     peerConnection?.close();
     webSocket?.close();
+    this.#roomCode = undefined;
+    this.#sessionToken = undefined;
+    this.#peerPresent = false;
+    this.#onStatus('waiting');
+  }
+
+  recover() {
+    if (this.#explicitlyLeft || !this.#sessionToken || this.#reconnecting || this.#resumePending) return;
+    if (this.#webSocket?.readyState !== WebSocket.OPEN) {
+      clearTimeout(this.#reconnectTimer);
+      this.#reconnectTimer = undefined;
+      void this.#reconnectSignaling();
+      return;
+    }
+    if (this.#peerPresent && !this.isConnected) {
+      if (this.#role === 'creator') {
+        const state = this.#peerConnection?.iceConnectionState ?? this.#peerConnection?.connectionState;
+        if (!this.#peerConnection || ['disconnected', 'failed', 'closed'].includes(state)) {
+          this.#resetPeerConnection();
+          void this.#createOffer().catch((error) => this.#onError(error));
+        }
+      } else this.#requestPeerRestart();
+    }
   }
 
   async #requestRoomAction(action, roomCode) {
@@ -127,6 +190,9 @@ export class WebRtcClient {
     this.#webSocket.send(JSON.stringify({ type: action, roomCode }));
     const result = await response;
     this.#roomCode = result.roomCode;
+    this.#sessionToken = result.sessionToken;
+    this.#explicitlyLeft = false;
+    this.#peerPresent = false;
     this.#onRoom(result.roomCode, action);
     this.#onStatus('waiting');
     return result.roomCode;
@@ -150,11 +216,15 @@ export class WebRtcClient {
     });
     socket.addEventListener('close', () => {
       if (this.#webSocket !== socket) return;
-      if (this.isConnected) {
-        this.#onError(new Error('Signaling connection closed. The current peer-to-peer transfer remains connected.'));
+      this.#webSocket = undefined;
+      this.#resumePending = false;
+      this.#restartRequested = false;
+      if (this.#explicitlyLeft || !this.#sessionToken) {
+        this.#handleDisconnect('Signaling connection closed.');
         return;
       }
-      this.#handleDisconnect('Signaling connection closed.');
+      if (!this.isConnected) this.#onStatus('connecting');
+      this.#scheduleReconnect();
     });
 
     await new Promise((resolve, reject) => {
@@ -180,7 +250,15 @@ export class WebRtcClient {
         this.#roomRequest = undefined;
         request.reject(error);
       } else {
+        this.#resumePending = false;
         this.#onError(error);
+        if (error.code === 'SESSION_EXPIRED') {
+          this.#sessionToken = undefined;
+          this.#roomCode = undefined;
+          this.#peerPresent = false;
+          this.#resetPeerConnection();
+          this.#onStatus('peer-disconnected');
+        }
       }
       return;
     }
@@ -189,19 +267,54 @@ export class WebRtcClient {
       const request = this.#roomRequest;
       if (request) {
         this.#roomRequest = undefined;
-        request.resolve({ roomCode: message.roomCode });
+        request.resolve({ roomCode: message.roomCode, sessionToken: message.sessionToken });
       }
       return;
     }
 
+    if (message.type === 'room-resumed') {
+      this.#resumePending = false;
+      this.#roomCode = message.roomCode;
+      this.#sessionToken = message.sessionToken;
+      this.#role = message.role;
+      this.#peerPresent = Boolean(message.peerConnected);
+      this.#reconnectAttempt = 0;
+      this.#onRoom(message.roomCode, 'resume');
+      if (this.isConnected) this.#onStatus('connected');
+      else if (this.#peerPresent) {
+        this.#onStatus('connecting');
+        if (this.#role === 'creator') void this.#createOffer().catch((error) => this.#onError(error));
+      } else this.#onStatus('waiting');
+      return;
+    }
+
     if (message.type === 'peer-joined') {
-      this.#onStatus('connecting');
-      if (this.#role === 'creator') await this.#createOffer();
+      this.#peerPresent = true;
+      if (this.isConnected) this.#onStatus('connected');
+      else {
+        this.#onStatus('connecting');
+        if (this.#role === 'creator') await this.#createOffer();
+      }
       return;
     }
 
     if (message.type === 'peer-disconnected') {
-      this.#handleDisconnect('Peer disconnected.');
+      this.#peerPresent = false;
+      if (!this.isConnected) this.#resetPeerConnection();
+      if (!this.#explicitlyLeft) this.#onStatus(this.isConnected ? 'connected' : 'waiting');
+      return;
+    }
+
+    if (message.type === 'room-ended') {
+      clearTimeout(this.#reconnectTimer);
+      this.#reconnectTimer = undefined;
+      this.#explicitlyLeft = true;
+      this.#sessionToken = undefined;
+      this.#roomCode = undefined;
+      this.#peerPresent = false;
+      this.#resetPeerConnection();
+      this.#onStatus('peer-disconnected');
+      this.#onError(new Error('The other device left the room.'));
       return;
     }
 
@@ -215,6 +328,14 @@ export class WebRtcClient {
     }
     if (message.type === 'ice') {
       await this.#acceptCandidate(message.data);
+      return;
+    }
+    if (message.type === 'restart') {
+      if (this.#role === 'creator' && !this.#explicitlyLeft) {
+        this.#resetPeerConnection();
+        this.#onStatus('connecting');
+        await this.#createOffer();
+      }
     }
   }
 
@@ -266,16 +387,24 @@ export class WebRtcClient {
   }
 
   async #createOffer() {
-    const peerConnection = this.#createPeerConnection();
-    if (!this.#dataChannel) {
-      this.#attachDataChannel(peerConnection.createDataChannel('dropbeam', { ordered: true }));
+    if (this.#offerInProgress || this.#explicitlyLeft || !this.#peerPresent || this.isConnected) return;
+    this.#offerInProgress = true;
+    try {
+      const peerConnection = this.#createPeerConnection();
+      if (!this.#dataChannel) {
+        this.#attachDataChannel(peerConnection.createDataChannel('dropbeam', { ordered: true }));
+      }
+      const offer = await peerConnection.createOffer();
+      await peerConnection.setLocalDescription(offer);
+      this.#sendSignal('offer', peerConnection.localDescription.toJSON?.() ?? peerConnection.localDescription);
+    } finally {
+      this.#offerInProgress = false;
     }
-    const offer = await peerConnection.createOffer();
-    await peerConnection.setLocalDescription(offer);
-    this.#sendSignal('offer', peerConnection.localDescription.toJSON?.() ?? peerConnection.localDescription);
   }
 
   async #acceptOffer(description) {
+    if (this.#peerConnection?.remoteDescription) this.#resetPeerConnection();
+    this.#restartRequested = false;
     const peerConnection = this.#createPeerConnection();
     await peerConnection.setRemoteDescription(description);
     await this.#flushCandidates();
@@ -289,6 +418,7 @@ export class WebRtcClient {
     const peerConnection = this.#createPeerConnection();
     await peerConnection.setRemoteDescription(description);
     await this.#flushCandidates();
+    this.#restartRequested = false;
     this.#onStatus('connecting');
   }
 
@@ -317,10 +447,12 @@ export class WebRtcClient {
     let messageQueue = Promise.resolve();
     channel.addEventListener('open', () => {
       this.#clearIceDisconnectTimer();
+      this.#startKeepalive(channel);
       this.#onStatus('connected');
       this.#onDataChannel(channel);
     });
     channel.addEventListener('message', (event) => {
+      if (isKeepalive(event.data)) return;
       messageQueue = messageQueue
         .then(() => this.#onData(event.data))
         .catch((error) => this.#onError(error));
@@ -332,6 +464,7 @@ export class WebRtcClient {
       if (this.#dataChannel === channel) this.#handleDisconnect('The peer data channel encountered an error.');
     });
     if (channel.readyState === 'open') {
+      this.#startKeepalive(channel);
       this.#onStatus('connected');
       this.#onDataChannel(channel);
     }
@@ -350,6 +483,20 @@ export class WebRtcClient {
       this.#roomRequest.reject(new Error(message || 'Signaling connection closed.'));
       this.#roomRequest = undefined;
     }
+    this.#resetPeerConnection();
+    this.#onStatus(this.#sessionToken ? (this.#peerPresent ? 'connecting' : 'waiting') : 'peer-disconnected');
+    if (message) this.#onError(new Error(message));
+    if (this.#peerPresent && !this.#explicitlyLeft) {
+      if (this.#role === 'creator') {
+        queueMicrotask(() => void this.#createOffer().catch((error) => this.#onError(error)));
+      } else this.#requestPeerRestart();
+    }
+  }
+
+  #resetPeerConnection() {
+    this.#clearIceDisconnectTimer();
+    clearInterval(this.#keepaliveTimer);
+    this.#keepaliveTimer = undefined;
     const dataChannel = this.#dataChannel;
     const peerConnection = this.#peerConnection;
     this.#dataChannel = undefined;
@@ -357,8 +504,49 @@ export class WebRtcClient {
     dataChannel?.close();
     peerConnection?.close();
     this.#pendingCandidates = [];
-    this.#onStatus('peer-disconnected');
-    if (message) this.#onError(new Error(message));
+  }
+
+  #startKeepalive(channel) {
+    clearInterval(this.#keepaliveTimer);
+    this.#keepaliveTimer = setInterval(() => {
+      if (this.#dataChannel !== channel || channel.readyState !== 'open') return;
+      try { channel.send(JSON.stringify({ type: 'keepalive' })); } catch { /* Channel state events handle a dropped peer. */ }
+    }, this.#keepaliveIntervalMs);
+    this.#keepaliveTimer.unref?.();
+  }
+
+  #requestPeerRestart() {
+    if (this.#restartRequested || !this.#peerPresent || this.#role !== 'joiner') return;
+    if (this.#webSocket?.readyState !== WebSocket.OPEN) return;
+    this.#restartRequested = true;
+    this.#webSocket.send(JSON.stringify({ type: 'restart', data: {} }));
+  }
+
+  #scheduleReconnect() {
+    if (this.#explicitlyLeft || !this.#sessionToken || this.#reconnectTimer) return;
+    const delay = Math.min(this.#reconnectBaseDelayMs * (2 ** this.#reconnectAttempt), 10_000);
+    this.#reconnectAttempt += 1;
+    this.#reconnectTimer = setTimeout(() => {
+      this.#reconnectTimer = undefined;
+      void this.#reconnectSignaling();
+    }, delay);
+    this.#reconnectTimer.unref?.();
+  }
+
+  async #reconnectSignaling() {
+    if (this.#explicitlyLeft || !this.#sessionToken || this.#reconnecting || this.#resumePending) return;
+    this.#reconnecting = true;
+    try {
+      await this.#connectSignaling();
+      if (this.#explicitlyLeft || !this.#sessionToken) return;
+      this.#resumePending = true;
+      this.#webSocket.send(JSON.stringify({ type: 'resume', sessionToken: this.#sessionToken }));
+    } catch {
+      this.#resumePending = false;
+      this.#scheduleReconnect();
+    } finally {
+      this.#reconnecting = false;
+    }
   }
 
   #clearIceDisconnectTimer() {

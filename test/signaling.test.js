@@ -9,6 +9,7 @@ const ROOM = 'ABCD23';
 const DUPLICATE_ROOM = 'BCDE23';
 const RELAY_ROOM = 'CDEF23';
 const CLEANUP_ROOM = 'DEFG23';
+const RESUME_ROOM = 'EFGH23';
 
 let app;
 let baseUrl;
@@ -79,8 +80,12 @@ test('room manager validates codes and supports create, join, peer lookup, and r
   assert.equal(isValidRoomCode(ROOM), true);
   assert.equal(isValidRoomCode('ABCI23'), false);
   assert.deepEqual(rooms.create('abc123', first), { ok: false, code: 'MALFORMED_ROOM_CODE' });
-  assert.deepEqual(rooms.create(ROOM, first), { ok: true, roomCode: ROOM });
-  assert.deepEqual(rooms.join(ROOM, second), { ok: true, roomCode: ROOM });
+  const created = rooms.create(ROOM, first);
+  const joined = rooms.join(ROOM, second);
+  assert.equal(created.ok, true);
+  assert.equal(joined.ok, true);
+  assert.match(created.sessionToken, /^[0-9a-f-]{36}$/);
+  assert.match(joined.sessionToken, /^[0-9a-f-]{36}$/);
   assert.equal(rooms.getPeer(first), second);
   assert.equal(rooms.getPeer(second), first);
   assert.deepEqual(rooms.remove(first), { roomCode: ROOM, peer: second });
@@ -88,10 +93,50 @@ test('room manager validates codes and supports create, join, peer lookup, and r
   assert.equal(rooms.getRoomCode(second), undefined);
 });
 
+test('a disconnected room peer can resume its reserved slot without admitting a third peer', () => {
+  const rooms = new RoomManager();
+  const first = {};
+  const second = {};
+  const reconnect = {};
+  const third = {};
+  const created = rooms.create(ROOM, first);
+  const joined = rooms.join(ROOM, second);
+  assert.deepEqual(rooms.disconnect(second), { roomCode: ROOM, peer: first });
+  assert.equal(rooms.getRoomCode(first), ROOM);
+  assert.equal(rooms.join(ROOM, third).code, 'ROOM_FULL');
+  const resumed = rooms.resume(joined.sessionToken, reconnect);
+  assert.equal(resumed.ok, true);
+  assert.equal(resumed.roomCode, ROOM);
+  assert.equal(resumed.role, 'joiner');
+  assert.equal(resumed.peer, first);
+  assert.equal(rooms.getPeer(reconnect), first);
+  assert.ok(created.sessionToken);
+});
+
 test('health endpoint returns JSON status', async () => {
   const response = await fetch(`${baseUrl}/health`);
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { status: 'ok' });
+});
+
+test('HTTP leave endpoint releases a room session when signaling is unavailable', async () => {
+  const first = await connect();
+  const second = await connect();
+  first.send(JSON.stringify({ type: 'create', roomCode: RESUME_ROOM }));
+  const created = await nextMessage(first);
+  second.send(JSON.stringify({ type: 'join', roomCode: RESUME_ROOM }));
+  await nextMessage(second);
+  await nextMessage(first);
+
+  const response = await fetch(`${baseUrl}/leave`, {
+    method: 'POST',
+    headers: { origin: baseUrl, 'content-type': 'application/json' },
+    body: JSON.stringify({ sessionToken: created.sessionToken }),
+  });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { status: 'ok' });
+  assert.deepEqual(await nextMessage(second), { type: 'room-ended', roomCode: RESUME_ROOM });
+  assert.equal(app.rooms.hasRoom(RESUME_ROOM), false);
 });
 
 test('root serves the frontend and static paths cannot escape public/', async () => {
@@ -185,10 +230,16 @@ test('a peer can create a room and a second peer can join it', async () => {
   const second = await connect();
 
   first.send(JSON.stringify({ type: 'create', roomCode: ROOM }));
-  assert.deepEqual(await nextMessage(first), { type: 'room-created', roomCode: ROOM });
+  const created = await nextMessage(first);
+  assert.equal(created.type, 'room-created');
+  assert.equal(created.roomCode, ROOM);
+  assert.ok(created.sessionToken);
 
   second.send(JSON.stringify({ type: 'join', roomCode: ROOM }));
-  assert.deepEqual(await nextMessage(second), { type: 'room-joined', roomCode: ROOM });
+  const joined = await nextMessage(second);
+  assert.equal(joined.type, 'room-joined');
+  assert.equal(joined.roomCode, ROOM);
+  assert.ok(joined.sessionToken);
   assert.deepEqual(await nextMessage(first), { type: 'peer-joined', roomCode: ROOM });
 });
 
@@ -247,6 +298,7 @@ test('offer, answer, and ICE are relayed only to the other peer', async () => {
     { type: 'offer', data: { type: 'offer', sdp: 'offer-sdp' } },
     { type: 'answer', data: { type: 'answer', sdp: 'answer-sdp' } },
     { type: 'ice', data: { candidate: 'candidate-line' } },
+    { type: 'restart', data: {} },
   ]) {
     first.send(JSON.stringify(signal));
     assert.deepEqual(await nextMessage(second), signal);
@@ -259,7 +311,7 @@ test('offer, answer, and ICE are relayed only to the other peer', async () => {
   assert.equal((await nextMessage(outsider)).code, 'NOT_IN_ROOM');
 });
 
-test('disconnect notifies the remaining peer and removes room state', async () => {
+test('disconnect notifies the remaining peer and reserves the room slot for reconnect', async () => {
   const first = await connect();
   const second = await connect();
 
@@ -271,8 +323,31 @@ test('disconnect notifies the remaining peer and removes room state', async () =
 
   await closeClient(second);
   assert.deepEqual(await nextMessage(first), { type: 'peer-disconnected', roomCode: CLEANUP_ROOM });
-  assert.equal(app.rooms.hasRoom(CLEANUP_ROOM), false);
-  assert.equal(app.rooms.getRoomCode(first), undefined);
+  assert.equal(app.rooms.hasRoom(CLEANUP_ROOM), true);
+});
+
+test('a signaling peer resumes its room and notifies the waiting peer', async () => {
+  const first = await connect();
+  const second = await connect();
+  first.send(JSON.stringify({ type: 'create', roomCode: RESUME_ROOM }));
+  const firstRoom = await nextMessage(first);
+  second.send(JSON.stringify({ type: 'join', roomCode: RESUME_ROOM }));
+  const secondRoom = await nextMessage(second);
+  await nextMessage(first);
+
+  await closeClient(second);
+  assert.deepEqual(await nextMessage(first), { type: 'peer-disconnected', roomCode: RESUME_ROOM });
+  const reconnect = await connect();
+  reconnect.send(JSON.stringify({ type: 'resume', sessionToken: secondRoom.sessionToken }));
+  assert.deepEqual(await nextMessage(reconnect), {
+    type: 'room-resumed',
+    roomCode: RESUME_ROOM,
+    sessionToken: secondRoom.sessionToken,
+    role: 'joiner',
+    peerConnected: true,
+  });
+  assert.deepEqual(await nextMessage(first), { type: 'peer-joined', roomCode: RESUME_ROOM });
+  assert.equal(firstRoom.type, 'room-created');
 });
 
 test('invalid JSON and unsupported message types are rejected', async () => {

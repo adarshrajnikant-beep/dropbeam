@@ -13,6 +13,7 @@ export const MESSAGE_TYPES = Object.freeze({
   FILE_ABORT: 'file-abort',
   FILE_READY: 'file-ready',
   FILE_CHUNK_ACK: 'file-chunk-ack',
+  KEEPALIVE: 'keepalive',
   CLIPBOARD_TEXT: 'clipboard-text',
 });
 
@@ -508,6 +509,7 @@ export class ChunkedReceiver {
       if (this.#active) this.#discard(this.#active);
       throw new TypeError('Unsupported DataChannel message.');
     }
+    if (message.type === MESSAGE_TYPES.KEEPALIVE) return { type: MESSAGE_TYPES.KEEPALIVE };
     if (message.type === MESSAGE_TYPES.FILE_META) {
       this.start(message);
       return { type: MESSAGE_TYPES.FILE_READY, transferId: message.transferId };

@@ -95,6 +95,7 @@ test('protocol constants match the v1 transfer limits and message names', () => 
     'file-abort',
     'file-ready',
     'file-chunk-ack',
+    'keepalive',
     'clipboard-text',
   ]);
 });
@@ -372,4 +373,10 @@ test('clipboard text framing accepts text and rejects malformed clipboard messag
   assert.throws(() => createClipboardTextMessage(new Uint8Array([1])), /must be text/);
   assert.throws(() => parseClipboardTextMessage('{'), /valid JSON/);
   assert.throws(() => parseClipboardTextMessage({ type: MESSAGE_TYPES.CLIPBOARD_TEXT, text: 42 }), /Invalid clipboard/);
+});
+
+test('receiver ignores keepalive control messages without affecting transfer state', async () => {
+  const receiver = new ChunkedReceiver();
+  assert.deepEqual(await receiver.handle({ type: MESSAGE_TYPES.KEEPALIVE }), { type: MESSAGE_TYPES.KEEPALIVE });
+  assert.equal(receiver.isReceiving, false);
 });

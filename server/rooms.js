@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 export const ROOM_CODE_PATTERN = /^[A-HJ-NP-Z2-9]{6}$/;
 
 export function isValidRoomCode(roomCode) {
@@ -7,48 +9,54 @@ export function isValidRoomCode(roomCode) {
 export class RoomManager {
   #rooms = new Map();
   #peerRooms = new Map();
+  #sessions = new Map();
 
   create(roomCode, peer) {
-    if (!isValidRoomCode(roomCode)) {
-      return { ok: false, code: 'MALFORMED_ROOM_CODE' };
-    }
-    if (this.#peerRooms.has(peer)) {
-      return { ok: false, code: 'ALREADY_IN_ROOM' };
-    }
-    if (this.#rooms.has(roomCode)) {
-      return { ok: false, code: 'ROOM_EXISTS' };
-    }
+    if (!isValidRoomCode(roomCode)) return { ok: false, code: 'MALFORMED_ROOM_CODE' };
+    if (this.#peerRooms.has(peer)) return { ok: false, code: 'ALREADY_IN_ROOM' };
+    if (this.#rooms.has(roomCode)) return { ok: false, code: 'ROOM_EXISTS' };
 
-    this.#rooms.set(roomCode, [peer]);
+    const slot = this.#newSlot(peer, 'creator', roomCode);
+    this.#rooms.set(roomCode, [slot]);
     this.#peerRooms.set(peer, roomCode);
-    return { ok: true, roomCode };
+    return { ok: true, roomCode, sessionToken: slot.token };
   }
 
   join(roomCode, peer) {
-    if (!isValidRoomCode(roomCode)) {
-      return { ok: false, code: 'MALFORMED_ROOM_CODE' };
-    }
-    if (this.#peerRooms.has(peer)) {
-      return { ok: false, code: 'ALREADY_IN_ROOM' };
-    }
+    if (!isValidRoomCode(roomCode)) return { ok: false, code: 'MALFORMED_ROOM_CODE' };
+    if (this.#peerRooms.has(peer)) return { ok: false, code: 'ALREADY_IN_ROOM' };
 
     const room = this.#rooms.get(roomCode);
-    if (!room) {
-      return { ok: false, code: 'ROOM_NOT_FOUND' };
-    }
-    if (room.length >= 2) {
-      return { ok: false, code: 'ROOM_FULL' };
-    }
-    room.push(peer);
+    if (!room) return { ok: false, code: 'ROOM_NOT_FOUND' };
+    if (room.length >= 2) return { ok: false, code: 'ROOM_FULL' };
+    const slot = this.#newSlot(peer, 'joiner', roomCode);
+    room.push(slot);
     this.#peerRooms.set(peer, roomCode);
-    return { ok: true, roomCode };
+    return { ok: true, roomCode, sessionToken: slot.token };
+  }
+
+  resume(sessionToken, peer) {
+    if (typeof sessionToken !== 'string' || !sessionToken) return { ok: false, code: 'INVALID_SESSION' };
+    if (this.#peerRooms.has(peer)) return { ok: false, code: 'ALREADY_IN_ROOM' };
+    const session = this.#sessions.get(sessionToken);
+    if (!session) return { ok: false, code: 'SESSION_EXPIRED' };
+    if (session.slot.peer) return { ok: false, code: 'SESSION_IN_USE' };
+    session.slot.peer = peer;
+    this.#peerRooms.set(peer, session.roomCode);
+    return {
+      ok: true,
+      roomCode: session.roomCode,
+      sessionToken,
+      role: session.slot.role,
+      peer: this.getPeer(peer),
+    };
   }
 
   getPeer(peer) {
     const roomCode = this.#peerRooms.get(peer);
     if (!roomCode) return undefined;
     const room = this.#rooms.get(roomCode);
-    return room?.find((member) => member !== peer);
+    return room?.find((slot) => slot.peer && slot.peer !== peer)?.peer;
   }
 
   getRoomCode(peer) {
@@ -59,18 +67,42 @@ export class RoomManager {
     return this.#rooms.has(roomCode);
   }
 
+  disconnect(peer) {
+    const roomCode = this.#peerRooms.get(peer);
+    if (!roomCode) return undefined;
+    const slot = this.#rooms.get(roomCode)?.find((item) => item.peer === peer);
+    if (!slot) return undefined;
+    const remaining = this.getPeer(peer);
+    slot.peer = undefined;
+    this.#peerRooms.delete(peer);
+    return { roomCode, peer: remaining };
+  }
+
   remove(peer) {
     const roomCode = this.#peerRooms.get(peer);
     if (!roomCode) return undefined;
+    const slot = this.#rooms.get(roomCode)?.find((item) => item.peer === peer);
+    return slot ? this.removeSession(slot.token) : undefined;
+  }
 
+  removeSession(sessionToken) {
+    const session = this.#sessions.get(sessionToken);
+    if (!session) return undefined;
+    const { slot, roomCode } = session;
     const room = this.#rooms.get(roomCode);
-    this.#peerRooms.delete(peer);
-    if (!room) return { roomCode, peer: undefined };
-
-    const remaining = room.filter((member) => member !== peer);
-    for (const member of remaining) this.#peerRooms.delete(member);
+    if (!room) return undefined;
+    const remainingPeer = room.find((item) => item.peer && item !== slot)?.peer;
+    for (const slot of room) {
+      if (slot.peer) this.#peerRooms.delete(slot.peer);
+      this.#sessions.delete(slot.token);
+    }
     this.#rooms.delete(roomCode);
+    return { roomCode, peer: remainingPeer };
+  }
 
-    return { roomCode, peer: remaining[0] };
+  #newSlot(peer, role, roomCode) {
+    const slot = { token: randomUUID(), peer, role };
+    this.#sessions.set(slot.token, { slot, roomCode });
+    return slot;
   }
 }

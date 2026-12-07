@@ -13,7 +13,7 @@ const ROOM_CODE_PATTERN = /^[A-HJ-NP-Z2-9]{6}$/;
 
 const elements = Object.fromEntries([
   'connectionStatus', 'connectionStatusText', 'errorBanner', 'errorMessage', 'dismissError',
-  'createRoomButton', 'joinForm', 'joinRoomButton', 'roomCodeInput', 'sharePanel',
+  'createRoomButton', 'joinForm', 'joinRoomButton', 'roomCodeInput', 'sharePanel', 'leaveRoomButton',
   'roomCodeDisplay', 'copyCodeButton', 'shareUrlInput', 'copyLinkButton', 'waitingHint', 'qrCode',
   'transferPanel', 'transferConnectionStatus', 'transferConnectionStatusText', 'dropZone', 'fileInput', 'fileTransfer', 'fileName', 'fileMeta',
   'abortTransferButton', 'progressBar', 'transferStatus', 'transferSpeed', 'fileNotice',
@@ -263,6 +263,23 @@ async function joinOrCreate(action, roomCode) {
     elements.createRoomButton.disabled = false;
     elements.joinRoomButton.disabled = false;
   }
+}
+
+function leaveRoom() {
+  client?.close();
+  client = undefined;
+  receiver?.disconnect();
+  receiver = undefined;
+  currentReceiveMetadata = undefined;
+  pendingIncomingMetadata = undefined;
+  activeTransferDirection = undefined;
+  elements.sharePanel.hidden = true;
+  elements.fileTransfer.hidden = true;
+  elements.abortTransferButton.hidden = false;
+  elements.roomCodeInput.value = '';
+  try { history.replaceState(null, '', window.location.pathname); } catch { /* The explicit leave still succeeds. */ }
+  setStatus('waiting');
+  showToast('You left the room.');
 }
 
 function normalizeRoomCode(value) {
@@ -789,8 +806,14 @@ elements.dropZone.addEventListener('drop', (event) => queueFiles(event.dataTrans
 elements.saveToDiskButton.addEventListener('click', () => void armDiskWriter());
 elements.scanQrButton.addEventListener('click', () => void startQrScanner());
 elements.stopScanButton.addEventListener('click', stopQrScanner);
+elements.leaveRoomButton.addEventListener('click', leaveRoom);
+window.addEventListener('online', () => client?.recover());
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') client?.recover();
+});
 window.addEventListener('pagehide', () => {
   stopQrScanner();
+  client?.close();
   if (pendingDiskWriter) void Promise.resolve(pendingDiskWriter.abort?.()).catch(() => {});
   if (audioContext) void audioContext.close().catch(() => {});
 });

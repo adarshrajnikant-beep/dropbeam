@@ -4,12 +4,15 @@ DropBeam moves files and plain text between a phone and a laptop with no account
 
 **Built by Adarsh Raj** · [Live app](https://dropbeam-0nd0.onrender.com) · [GitHub repository](https://github.com/adarshrajnikant-beep/dropbeam)
 
+**Contact:** [adarshrajnikant@gmail.com](mailto:adarshrajnikant@gmail.com)
+
 ## How it works
 
 - A six-character room code pairs two devices. The Node.js `ws` server exchanges WebRTC offers, answers, and ICE candidates.
 - Files and clipboard text travel on an ordered, reliable WebRTC DataChannel. Files are streamed in 64 KiB chunks with bounded receiver acknowledgements, DataChannel backpressure, and incremental SHA-256 verification.
 - With a receiver-selected save-to-disk destination, transfers up to 50 GiB (53.7 GB) are supported on a best-effort basis without retaining the file in memory. The Blob download fallback is limited to 128 MiB; larger files need a browser with the File System Access API.
 - Power features include sequential multi-file queues, live speed and ETA, per-session transfer history, light/dark theme, camera QR scanning where supported, toast alerts, and optional chimes.
+- Connected peers exchange a small DataChannel keepalive every 15 seconds. If signaling briefly drops, DropBeam reconnects and resumes the same temporary room session; either device can end it with **Disconnect / Leave Room**.
 - STUN helps peers connect directly. If a network requires relay, optional TURN can be configured; TURN may carry the transfer traffic.
 
 ## Run locally

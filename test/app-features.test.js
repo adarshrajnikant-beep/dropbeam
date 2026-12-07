@@ -16,6 +16,11 @@ test('power feature controls are present in the page and wired by the app', () =
   assert.match(html, /id="transferHistory"/);
   assert.match(html, /id="themeToggle"/);
   assert.match(html, /id="soundToggle"/);
+  assert.match(html, /id="leaveRoomButton"[^>]*>Disconnect \/ Leave Room/);
+  assert.match(html, /href="mailto:adarshrajnikant@gmail\.com"/);
+  assert.match(app, /window\.addEventListener\('online'/);
+  assert.match(app, /document\.addEventListener\('visibilitychange'/);
+  assert.match(app, /client\?\.recover\(\)/);
   assert.match(html, /id="selectedFilesSummary"/);
   assert.match(html, /id="sendSelectedFilesButton"[^>]*>Send Selected Files/);
   assert.match(html, /id="clearSelectedFilesButton"[^>]*>Clear/);

@@ -15,9 +15,7 @@ export function applyConnectionState(state, elements, { hasActiveTransfer = fals
   elements.transferConnectionStatusText.textContent = label;
 
   const connected = normalizedState === 'connected';
-  // Keep file staging available before a peer connects. Actual sends remain
-  // gated by the connection state in the queue controls.
-  elements.transferPanel.hidden = false;
+  elements.transferPanel.hidden = !connected;
   elements.sendClipboardButton.disabled = !connected;
   elements.fileInput.disabled = false;
   elements.dropZone.setAttribute('aria-disabled', 'false');

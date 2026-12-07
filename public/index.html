@@ -91,6 +91,7 @@
                 <button id="copyLinkButton" class="button button-secondary button-small" type="button">Copy link</button>
               </div>
               <p id="waitingHint" class="waiting-hint">Room is ready. Keep this page open while your other device joins.</p>
+              <button id="leaveRoomButton" class="button button-small button-secondary" type="button">Disconnect / Leave Room</button>
             </div>
             <div class="qr-wrap">
               <div id="qrCode" class="qr-code" aria-label="QR code to join this room"></div>
@@ -99,7 +100,7 @@
           </div>
         </section>
 
-        <section id="transferPanel" class="transfer-panel" aria-labelledby="transferHeading">
+        <section id="transferPanel" class="transfer-panel" aria-labelledby="transferHeading" hidden>
           <div class="section-heading transfer-heading">
             <div>
               <p class="step-label">02 / Transfer</p>
@@ -262,7 +263,8 @@
             <p>Free STUN servers help devices find a direct route. Some networks need an optional TURN relay, which can carry the encrypted connection traffic.</p>
           </section>
           <section data-info-panel="contact" data-info-title="Contact" hidden>
-            <p>For questions or project feedback, contact <strong>Adarsh Raj</strong> through the DropBeam GitHub project.</p>
+            <p>For help, bug reports, or feedback, email <a href="mailto:adarshrajnikant@gmail.com">adarshrajnikant@gmail.com</a>.</p>
+            <p>You can also contact <strong>Adarsh Raj</strong> through the DropBeam GitHub project.</p>
             <p><a href="https://github.com/adarshrajnikant-beep/dropbeam/issues" target="_blank" rel="noreferrer">Open an issue or discussion <span aria-hidden="true">↗</span></a></p>
           </section>
         </div>

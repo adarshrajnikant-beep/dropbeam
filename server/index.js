@@ -5,7 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { WebSocket, WebSocketServer } from 'ws';
 import { RoomManager, isValidRoomCode } from './rooms.js';
 
-const SIGNAL_TYPES = new Set(['offer', 'answer', 'ice']);
+const SIGNAL_TYPES = new Set(['offer', 'answer', 'ice', 'restart']);
 const PUBLIC_ROOT = resolve(fileURLToPath(new URL('../public/', import.meta.url)));
 const CONTENT_TYPES = new Map([
   ['.css', 'text/css; charset=utf-8'],
@@ -95,7 +95,7 @@ function sendNotFound(response) {
   response.end(JSON.stringify({ error: 'NOT_FOUND', message: 'Not found' }));
 }
 
-async function handleHttpRequest(request, response) {
+async function handleHttpRequest(request, response, rooms) {
   let requestUrl;
   try {
     requestUrl = new URL(request.url ?? '/', 'http://localhost');
@@ -104,6 +104,40 @@ async function handleHttpRequest(request, response) {
     response.end(JSON.stringify({ error: 'BAD_REQUEST', message: 'Malformed request URL.' }));
     return;
   }
+  if (request.method === 'POST' && requestUrl.pathname === '/leave') {
+    if (!isAllowedWebSocketOrigin(request)) {
+      response.writeHead(403, { 'content-type': 'application/json; charset=utf-8' });
+      response.end(JSON.stringify({ error: 'FORBIDDEN' }));
+      return;
+    }
+    let body = '';
+    try {
+      for await (const chunk of request) {
+        body += chunk.toString();
+        if (body.length > 1024) {
+          response.writeHead(413, { 'content-type': 'application/json; charset=utf-8' });
+          response.end(JSON.stringify({ error: 'PAYLOAD_TOO_LARGE' }));
+          return;
+        }
+      }
+      const message = JSON.parse(body);
+      const removed = typeof message.sessionToken === 'string'
+        ? rooms.removeSession(message.sessionToken)
+        : undefined;
+      if (removed?.peer) sendJson(removed.peer, { type: 'room-ended', roomCode: removed.roomCode });
+      response.writeHead(200, {
+        'content-type': 'application/json; charset=utf-8',
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+      });
+      response.end(JSON.stringify({ status: 'ok' }));
+    } catch {
+      response.writeHead(400, { 'content-type': 'application/json; charset=utf-8' });
+      response.end(JSON.stringify({ error: 'BAD_REQUEST' }));
+    }
+    return;
+  }
+
   if (request.method === 'GET' && requestUrl.pathname === '/health') {
     response.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
     response.end(JSON.stringify({ status: 'ok' }));
@@ -171,6 +205,34 @@ function handleClientMessage(socket, rawData, rooms, request, allowRoomAction) {
     return;
   }
 
+  if (message.type === 'resume') {
+    const result = rooms.resume(message.sessionToken, socket);
+    if (!result.ok) {
+      sendError(socket, result.code, 'This room session can no longer be resumed. Create or join a room again.');
+      return;
+    }
+    sendJson(socket, {
+      type: 'room-resumed',
+      roomCode: result.roomCode,
+      sessionToken: result.sessionToken,
+      role: result.role,
+      peerConnected: Boolean(result.peer),
+    });
+    if (result.peer) sendJson(result.peer, { type: 'peer-joined', roomCode: result.roomCode });
+    return;
+  }
+
+  if (message.type === 'leave') {
+    const removed = rooms.remove(socket);
+    if (!removed) {
+      sendError(socket, 'NOT_IN_ROOM', 'This connection is not in a room.');
+      return;
+    }
+    if (removed.peer) sendJson(removed.peer, { type: 'room-ended', roomCode: removed.roomCode });
+    sendJson(socket, { type: 'room-left', roomCode: removed.roomCode });
+    return;
+  }
+
   if (message.type === 'create' || message.type === 'join') {
     if (!isValidRoomCode(message.roomCode)) {
       sendError(
@@ -201,7 +263,11 @@ function handleClientMessage(socket, rawData, rooms, request, allowRoomAction) {
       return;
     }
 
-    sendJson(socket, { type: message.type === 'create' ? 'room-created' : 'room-joined', roomCode: result.roomCode });
+    sendJson(socket, {
+      type: message.type === 'create' ? 'room-created' : 'room-joined',
+      roomCode: result.roomCode,
+      sessionToken: result.sessionToken,
+    });
     const peer = rooms.getPeer(socket);
     if (peer) sendJson(peer, { type: 'peer-joined', roomCode: result.roomCode });
     return;
@@ -232,7 +298,7 @@ function handleClientMessage(socket, rawData, rooms, request, allowRoomAction) {
 export function createSignalingServer({ heartbeatIntervalMs = HEARTBEAT_INTERVAL_MS } = {}) {
   const rooms = new RoomManager();
   const allowRoomAction = createRoomActionRateLimiter();
-  const server = createServer(handleHttpRequest);
+  const server = createServer((request, response) => handleHttpRequest(request, response, rooms));
   const webSocketServer = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
   const heartbeatInterval = setInterval(() => {
     for (const socket of webSocketServer.clients) {
@@ -276,7 +342,7 @@ export function createSignalingServer({ heartbeatIntervalMs = HEARTBEAT_INTERVAL
     });
 
     socket.on('close', () => {
-      const removed = rooms.remove(socket);
+      const removed = rooms.disconnect(socket);
       if (removed?.peer) {
         sendJson(removed.peer, { type: 'peer-disconnected', roomCode: removed.roomCode });
       }

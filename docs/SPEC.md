@@ -29,7 +29,7 @@ DropBeam is a zero-login web app for transferring files and text clipboard conte
 2. The v1 chunk size is 64 KiB (65,536 bytes). Send file bytes as binary DataChannel messages in order. Every chunk except the final chunk is exactly 64 KiB; the final chunk contains the remaining bytes. A zero-byte file has zero chunks.
 3. The receiver validates the metadata and expected byte/chunk counts, then associates binary messages with the active transfer. Because the channel is ordered and reliable, no per-chunk sequence header is needed in v1. Send a JSON `file-complete` control message with the transfer ID after all chunks.
 4. The receiver verifies the received length and SHA-256 digest before reporting success or exposing the completed file. A mismatch fails the transfer and reports an integrity error.
-5. Use JSON control messages for `file-meta`, `file-ready`, `file-chunk-ack`, `file-complete`, `file-abort`, and `clipboard-text`; use binary messages only for file chunks. `file-complete` contains the final lowercase SHA-256 digest. A `file-abort` contains the transfer ID and an optional reason. A `clipboard-text` message contains a `text` string. Ignore or reject malformed, out-of-order, or unexpected messages with a transfer error and clean up that transfer.
+5. Use JSON control messages for `file-meta`, `file-ready`, `file-chunk-ack`, `file-complete`, `file-abort`, `clipboard-text`, and `keepalive`; use binary messages only for file chunks. `file-complete` contains the final lowercase SHA-256 digest. A `file-abort` contains the transfer ID and an optional reason. A `clipboard-text` message contains a `text` string. Ignore `keepalive` messages without changing transfer state. Ignore or reject malformed, out-of-order, or unexpected messages with a transfer error and clean up that transfer.
 6. The sender waits for the receiver's `file-ready` response before sending file bytes. It hashes each 64 KiB slice as it reads and sends the final digest in `file-complete` after every chunk is acknowledged.
 7. The receiver acknowledges a chunk only after writing it to the streaming sink or retaining it for the bounded Blob fallback. The sender permits at most 16 unacknowledged chunks (1 MiB), in addition to DataChannel backpressure, so slow disk writes cannot create an unbounded receiver-side queue.
 
@@ -46,6 +46,13 @@ DropBeam is a zero-login web app for transferring files and text clipboard conte
 - **Invalid room code:** Reject codes that do not match the six-character alphabet and show a useful validation message. A well-formed code with no active room must also produce a clear not-found/expired-room result.
 - **Duplicate peers:** Permit only two peers per room. Reject a third peer without disconnecting or replacing either existing peer.
 - **Peer connection failure:** Surface a connection error and let users retry or create/join a room again. Do not report a transfer as started until the DataChannel is open.
+
+## Session recovery
+
+- Keep the transfer panel hidden until the DataChannel is open. Send a JSON `keepalive` DataChannel message every 15 seconds while connected; the receiver ignores it.
+- If signaling drops, reconnect with exponential backoff and resume the same in-memory room session token. Reserve the disconnected peer slot during recovery so another device cannot take it; the room still has a strict two-peer limit. Room/session state is removed when either device explicitly leaves.
+- If the signaling socket is unavailable when the user leaves or closes the page, send a small same-origin HTTP leave request so the temporary room reservation can still be removed.
+- On tab visibility return or network `online`, retry signaling and ask the creator to renegotiate when the DataChannel is unavailable. Transfers do not resume mid-file; restart a failed transfer from the beginning.
 - **Malformed or inconsistent transfer data:** Reject invalid metadata, data exceeding the declared size, incorrect chunk counts, hash mismatch, or unexpected control messages. Clean up the affected transfer and show an error.
 - **Clipboard unavailable or denied:** Keep manual copy/paste available and explain that automatic clipboard access was unavailable.
 
