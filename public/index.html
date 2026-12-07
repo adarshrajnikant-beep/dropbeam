@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#f3f7fb">
+    <meta name="description" content="Send files and clipboard text directly between your devices with DropBeam.">
+    <title>DropBeam — private device transfer</title>
+    <link rel="stylesheet" href="/styles.css">
+    <script src="/js/turn-config.js"></script>
+    <script type="module" src="/js/app.js"></script>
+  </head>
+  <body>
+    <div class="page-shell">
+      <header class="topbar">
+        <a class="brand" href="/" aria-label="DropBeam home">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 40 40" role="img"><path d="M22.5 3 8 22h10l-1 15 15-21H21l1.5-13Z" fill="currentColor"/></svg>
+          </span>
+          <span>DropBeam</span>
+        </a>
+        <div id="connectionStatus" class="status-pill" data-state="waiting" role="status" aria-live="polite">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="connectionStatusText">Waiting</span>
+        </div>
+      </header>
+
+      <main>
+        <section class="intro" aria-labelledby="pageTitle">
+          <p class="eyebrow">Device to device</p>
+          <h1 id="pageTitle">Your files take the <span>direct route.</span></h1>
+          <p class="intro-copy">Move files and text between your phone and computer. No account, no upload queue.</p>
+          <div class="privacy-note"><span aria-hidden="true">↗</span> Transfers travel directly between connected devices.</div>
+        </section>
+
+        <div id="errorBanner" class="error-banner" role="alert" hidden>
+          <span class="error-icon" aria-hidden="true">!</span>
+          <span id="errorMessage"></span>
+          <button id="dismissError" class="icon-button" type="button" aria-label="Dismiss message">×</button>
+        </div>
+
+        <section class="room-card card" aria-labelledby="roomHeading">
+          <div class="section-heading">
+            <div>
+              <p class="step-label">01 / Connect</p>
+              <h2 id="roomHeading">Bring your devices together</h2>
+            </div>
+            <span class="step-icon" aria-hidden="true">⌁</span>
+          </div>
+
+          <div class="connect-grid">
+            <div class="create-column">
+              <h3>On this device</h3>
+              <p>Start a private room and invite your other device.</p>
+              <button id="createRoomButton" class="button button-primary" type="button">
+                <span aria-hidden="true">＋</span> Create room
+              </button>
+            </div>
+            <div class="vertical-divider" aria-hidden="true"><span>or</span></div>
+            <form id="joinForm" class="join-column">
+              <label for="roomCodeInput">Join with a room code</label>
+              <p>Enter the six-character code shown on your other device.</p>
+              <div class="join-controls">
+                <input id="roomCodeInput" name="roomCode" type="text" inputmode="text" autocomplete="off" autocapitalize="characters" maxlength="6" minlength="6" pattern="[A-HJ-NP-Z2-9]{6}" placeholder="ABC234" aria-describedby="roomCodeHelp" required>
+                <button id="joinRoomButton" class="button button-secondary" type="submit">Join room</button>
+              </div>
+              <span id="roomCodeHelp" class="field-help">A–Z (except I and O), 2–9</span>
+            </form>
+          </div>
+
+          <div id="sharePanel" class="share-panel" hidden>
+            <div class="share-copy">
+              <p class="step-label">Share this room</p>
+              <div class="room-code-row">
+                <span id="roomCodeDisplay" class="room-code">ABC234</span>
+                <button id="copyCodeButton" class="button button-small" type="button">Copy code</button>
+              </div>
+              <label class="share-url-label" for="shareUrlInput">Or open this link on your other device</label>
+              <div class="share-url-row">
+                <input id="shareUrlInput" type="url" readonly>
+                <button id="copyLinkButton" class="button button-secondary button-small" type="button">Copy link</button>
+              </div>
+              <p id="waitingHint" class="waiting-hint">Room is ready. Keep this page open while your other device joins.</p>
+            </div>
+            <div class="qr-wrap">
+              <div id="qrCode" class="qr-code" aria-label="QR code to join this room"></div>
+              <span>Scan to join</span>
+            </div>
+          </div>
+        </section>
+
+        <section id="transferPanel" class="transfer-panel" aria-labelledby="transferHeading" hidden>
+          <div class="section-heading transfer-heading">
+            <div>
+              <p class="step-label">02 / Transfer</p>
+              <h2 id="transferHeading">Send something over</h2>
+            </div>
+            <span class="connected-label"><span class="connected-dot"></span> Peer connected</span>
+          </div>
+
+          <div class="transfer-grid">
+            <section class="card transfer-card" aria-labelledby="fileHeading">
+              <div class="card-heading">
+                <div class="card-icon file-icon" aria-hidden="true">↥</div>
+                <div><h3 id="fileHeading">Files</h3><p>Send a file directly to your other device.</p></div>
+              </div>
+              <label id="dropZone" class="drop-zone" for="fileInput" tabindex="0">
+                <span class="upload-icon" aria-hidden="true">↑</span>
+                <strong>Drop a file here</strong>
+                <span>or <span class="text-link">browse your device</span></span>
+                <input id="fileInput" type="file" hidden>
+              </label>
+              <div id="fileTransfer" class="file-transfer" hidden>
+                <div class="file-info-row">
+                  <div class="file-glyph" aria-hidden="true">▤</div>
+                  <div class="file-details"><strong id="fileName"></strong><span id="fileMeta"></span></div>
+                  <button id="abortTransferButton" class="button button-small button-danger" type="button">Cancel</button>
+                </div>
+                <div class="progress-track" role="progressbar" aria-label="File transfer progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                  <span id="progressBar"></span>
+                </div>
+                <div class="progress-caption"><span id="transferStatus">Preparing file…</span><span id="transferSpeed"></span></div>
+              </div>
+              <div id="fileNotice" class="file-notice" aria-live="polite"></div>
+              <div id="receivedFiles" class="received-files" aria-live="polite"></div>
+            </section>
+
+            <section class="card transfer-card clipboard-card" aria-labelledby="clipboardHeading">
+              <div class="card-heading">
+                <div class="card-icon clipboard-icon" aria-hidden="true">▣</div>
+                <div><h3 id="clipboardHeading">Text clipboard</h3><p>Send a note or a copied snippet.</p></div>
+              </div>
+              <label class="visually-hidden" for="clipboardInput">Text to send</label>
+              <textarea id="clipboardInput" rows="5" maxlength="100000" placeholder="Type or paste text here…"></textarea>
+              <div class="clipboard-actions">
+                <span>Text only · sent peer to peer</span>
+                <button id="sendClipboardButton" class="button button-primary" type="button">Send text <span aria-hidden="true">→</span></button>
+              </div>
+              <div id="receivedClipboard" class="received-clipboard" aria-live="polite">
+                <p class="empty-state">Received text will appear here.</p>
+              </div>
+            </section>
+          </div>
+          <p class="transfer-footnote">File chunks are checked with SHA-256 before a received file is marked verified.</p>
+        </section>
+      </main>
+
+      <footer class="page-footer">
+        <span>DropBeam</span>
+        <span>Private by design · No login required</span>
+      </footer>
+    </div>
+  </body>
+</html>

@@ -94,6 +94,28 @@ test('health endpoint returns JSON status', async () => {
   assert.deepEqual(await response.json(), { status: 'ok' });
 });
 
+test('root serves the frontend and static paths cannot escape public/', async () => {
+  const page = await fetch(`${baseUrl}/`);
+  assert.equal(page.status, 200);
+  assert.match(page.headers.get('content-type'), /text\/html/);
+  assert.match(await page.text(), /DropBeam/);
+
+  const protocol = await fetch(`${baseUrl}/js/protocol.js`);
+  assert.equal(protocol.status, 200);
+  assert.match(protocol.headers.get('content-type'), /javascript/);
+
+  const stylesheet = await fetch(`${baseUrl}/styles.css`);
+  assert.equal(stylesheet.status, 200);
+  assert.match(stylesheet.headers.get('content-type'), /text\/css/);
+
+  const frontend = await fetch(`${baseUrl}/js/app.js`);
+  assert.equal(frontend.status, 200);
+  assert.match(frontend.headers.get('content-type'), /javascript/);
+
+  const escaped = await fetch(`${baseUrl}/%2e%2e%2fserver%2findex.js`);
+  assert.equal(escaped.status, 404);
+});
+
 test('a peer can create a room and a second peer can join it', async () => {
   const first = await connect();
   const second = await connect();

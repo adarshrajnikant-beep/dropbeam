@@ -1,9 +1,22 @@
 import { createServer } from 'node:http';
-import { pathToFileURL } from 'node:url';
+import { readFile, realpath, stat } from 'node:fs/promises';
+import { extname, resolve, sep } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { WebSocket, WebSocketServer } from 'ws';
 import { RoomManager, isValidRoomCode } from './rooms.js';
 
 const SIGNAL_TYPES = new Set(['offer', 'answer', 'ice']);
+const PUBLIC_ROOT = resolve(fileURLToPath(new URL('../public/', import.meta.url)));
+const CONTENT_TYPES = new Map([
+  ['.css', 'text/css; charset=utf-8'],
+  ['.html', 'text/html; charset=utf-8'],
+  ['.ico', 'image/x-icon'],
+  ['.js', 'text/javascript; charset=utf-8'],
+  ['.json', 'application/json; charset=utf-8'],
+  ['.png', 'image/png'],
+  ['.svg', 'image/svg+xml'],
+  ['.webp', 'image/webp'],
+]);
 
 function sendJson(socket, message) {
   if (socket.readyState === WebSocket.OPEN) {
@@ -19,7 +32,15 @@ function isSignalData(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-function handleHttpRequest(request, response) {
+function sendNotFound(response) {
+  response.writeHead(404, {
+    'content-type': 'application/json; charset=utf-8',
+    'x-content-type-options': 'nosniff',
+  });
+  response.end(JSON.stringify({ error: 'NOT_FOUND', message: 'Not found' }));
+}
+
+async function handleHttpRequest(request, response) {
   const requestUrl = new URL(request.url ?? '/', 'http://localhost');
   if (request.method === 'GET' && requestUrl.pathname === '/health') {
     response.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
@@ -27,9 +48,51 @@ function handleHttpRequest(request, response) {
     return;
   }
 
-  // Static-file serving can be added here when the public/ frontend exists.
-  response.writeHead(404, { 'content-type': 'application/json; charset=utf-8' });
-  response.end(JSON.stringify({ error: 'NOT_FOUND', message: 'Not found' }));
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    response.writeHead(405, { allow: 'GET, HEAD' });
+    response.end();
+    return;
+  }
+
+  let pathname;
+  try {
+    pathname = decodeURIComponent(requestUrl.pathname);
+  } catch {
+    sendNotFound(response);
+    return;
+  }
+
+  const relativePath = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
+  const filePath = resolve(PUBLIC_ROOT, relativePath);
+  if (filePath !== PUBLIC_ROOT && !filePath.startsWith(`${PUBLIC_ROOT}${sep}`)) {
+    sendNotFound(response);
+    return;
+  }
+
+  try {
+    const [rootRealPath, fileRealPath] = await Promise.all([realpath(PUBLIC_ROOT), realpath(filePath)]);
+    if (fileRealPath !== rootRealPath && !fileRealPath.startsWith(`${rootRealPath}${sep}`)) {
+      sendNotFound(response);
+      return;
+    }
+    if (!(await stat(fileRealPath)).isFile()) {
+      sendNotFound(response);
+      return;
+    }
+
+    const body = await readFile(fileRealPath);
+    response.writeHead(200, {
+      'content-length': body.byteLength,
+      'content-type': CONTENT_TYPES.get(extname(fileRealPath).toLowerCase()) ?? 'application/octet-stream',
+      'cache-control': 'no-cache',
+      'x-content-type-options': 'nosniff',
+      'referrer-policy': 'no-referrer',
+      'content-security-policy': "default-src 'self'; connect-src 'self' ws: wss:; img-src 'self' data: blob:; style-src 'self'; script-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+    });
+    response.end(request.method === 'HEAD' ? undefined : body);
+  } catch {
+    sendNotFound(response);
+  }
 }
 
 function handleClientMessage(socket, rawData, rooms) {

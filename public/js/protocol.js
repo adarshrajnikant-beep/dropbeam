@@ -114,7 +114,6 @@ export class ChunkedSender {
   #highWatermark;
   #lowWatermark;
   #onProgress;
-  #abortController;
   #active = false;
   #abortReason;
   #transferId;
@@ -134,7 +133,6 @@ export class ChunkedSender {
     this.#highWatermark = highWatermark;
     this.#lowWatermark = lowWatermark;
     this.#onProgress = onProgress;
-    this.#abortController = new AbortController();
   }
 
   async send(source, { transferId = createTransferId(), filename, mimeType } = {}) {
@@ -142,7 +140,6 @@ export class ChunkedSender {
     this.#active = true;
     this.#abortReason = undefined;
     this.#transferId = transferId;
-    this.#abortController = new AbortController();
 
     const channel = this.#channel;
     const onLow = () => this.#wakeWaiters.forEach((wake) => wake());
@@ -200,7 +197,6 @@ export class ChunkedSender {
   abort(reason = 'Transfer aborted.') {
     if (!this.#active || this.#abortReason) return;
     this.#abortReason = reason;
-    this.#abortController.abort(reason);
     try {
       if (this.#channel.readyState === undefined || this.#channel.readyState === 'open') {
         sendControlMessage(this.#channel, {
@@ -341,7 +337,7 @@ export class ChunkedReceiver {
   abort(transferId) {
     if (!this.#active) return false;
     if (transferId !== undefined && transferId !== this.#active.metadata.transferId) {
-      throw new Error('Abort transfer ID does not match.');
+      return this.#fail('Abort transfer ID does not match.');
     }
     this.#active = undefined;
     return true;
@@ -356,6 +352,7 @@ export class ChunkedReceiver {
       try {
         message = JSON.parse(message);
       } catch {
+        this.#active = undefined;
         throw new TypeError('Control message must be valid JSON.');
       }
     }
@@ -364,6 +361,7 @@ export class ChunkedReceiver {
       return this.addChunk(await message.arrayBuffer());
     }
     if (!message || typeof message !== 'object' || Array.isArray(message)) {
+      this.#active = undefined;
       throw new TypeError('Unsupported DataChannel message.');
     }
     if (message.type === MESSAGE_TYPES.FILE_META) return this.start(message);
@@ -371,7 +369,15 @@ export class ChunkedReceiver {
     if (message.type === MESSAGE_TYPES.FILE_ABORT) {
       return { aborted: this.abort(message.transferId), reason: message.reason };
     }
-    if (message.type === MESSAGE_TYPES.CLIPBOARD_TEXT) return parseClipboardTextMessage(message);
+    if (message.type === MESSAGE_TYPES.CLIPBOARD_TEXT) {
+      try {
+        return parseClipboardTextMessage(message);
+      } catch (error) {
+        this.#active = undefined;
+        throw error;
+      }
+    }
+    this.#active = undefined;
     throw new TypeError('Unexpected DataChannel control message.');
   }
 

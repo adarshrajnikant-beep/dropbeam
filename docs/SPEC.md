@@ -23,11 +23,11 @@ DropBeam is a zero-login web app for transferring files and text clipboard conte
 
 ### Start and framing
 
-1. The sender creates a unique transfer ID and sends a JSON `file-start` control message before its binary data. The message includes the transfer ID, filename, MIME type, total byte size, chunk size, chunk count, and lowercase hexadecimal SHA-256 digest of the complete file.
+1. The sender creates a unique transfer ID and sends a JSON `file-meta` control message before its binary data. The message includes `transferId`, `filename`, `mimeType`, `size` (total bytes), `chunkSize`, `chunkCount`, and `sha256` (lowercase hexadecimal digest of the complete file).
 2. The v1 chunk size is 64 KiB (65,536 bytes). Send file bytes as binary DataChannel messages in order. Every chunk except the final chunk is exactly 64 KiB; the final chunk contains the remaining bytes. A zero-byte file has zero chunks.
-3. The receiver validates the metadata and expected byte/chunk counts, then associates binary messages with the active transfer. Because the channel is ordered and reliable, no per-chunk sequence header is needed in v1. Send a JSON `file-end` control message with the transfer ID after all chunks.
+3. The receiver validates the metadata and expected byte/chunk counts, then associates binary messages with the active transfer. Because the channel is ordered and reliable, no per-chunk sequence header is needed in v1. Send a JSON `file-complete` control message with the transfer ID after all chunks.
 4. The receiver verifies the received length and SHA-256 digest before reporting success or exposing the completed file. A mismatch fails the transfer and reports an integrity error.
-5. Use JSON control messages for start/end, clipboard text, and errors; use binary messages only for file chunks. Ignore or reject malformed, out-of-order, or unexpected messages with a transfer error and clean up that transfer.
+5. Use JSON control messages for `file-meta`, `file-complete`, `file-abort`, and `clipboard-text`; use binary messages only for file chunks. A `file-abort` contains the transfer ID and an optional reason. A `clipboard-text` message contains a `text` string. Ignore or reject malformed, out-of-order, or unexpected messages with a transfer error and clean up that transfer.
 
 ### Backpressure and memory
 

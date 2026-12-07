@@ -1,0 +1,230 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { WebRtcClient } from '../public/js/webrtc.js';
+
+class MockWebSocket extends EventTarget {
+  static CONNECTING = 0;
+  static OPEN = 1;
+  static CLOSING = 2;
+  static CLOSED = 3;
+  static instances = [];
+
+  readyState = MockWebSocket.CONNECTING;
+  sent = [];
+  url;
+
+  constructor(url) {
+    super();
+    this.url = url;
+    MockWebSocket.instances.push(this);
+    queueMicrotask(() => {
+      this.readyState = MockWebSocket.OPEN;
+      this.dispatchEvent(new Event('open'));
+    });
+  }
+
+  send(data) {
+    this.sent.push(JSON.parse(data));
+  }
+
+  receive(message) {
+    this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(message) }));
+  }
+
+  close() {
+    this.readyState = MockWebSocket.CLOSED;
+    this.dispatchEvent(new Event('close'));
+  }
+}
+
+class MockDataChannel extends EventTarget {
+  readyState = 'connecting';
+  binaryType;
+  sent = [];
+
+  send(data) { this.sent.push(data); }
+  close() {
+    this.readyState = 'closed';
+    this.dispatchEvent(new Event('close'));
+  }
+  open() {
+    this.readyState = 'open';
+    this.dispatchEvent(new Event('open'));
+  }
+  receive(channel) {
+    this.dispatchEvent(new MessageEvent('message', { data: channel }));
+  }
+}
+
+class MockPeerConnection extends EventTarget {
+  static instances = [];
+
+  connectionState = 'new';
+  localDescription;
+  remoteDescription;
+  dataChannel;
+  addedCandidates = [];
+  iceServers;
+
+  constructor(configuration) {
+    super();
+    this.iceServers = configuration.iceServers;
+    MockPeerConnection.instances.push(this);
+  }
+
+  createDataChannel() {
+    this.dataChannel = new MockDataChannel();
+    return this.dataChannel;
+  }
+  async createOffer() { return { type: 'offer', sdp: 'mock-offer' }; }
+  async createAnswer() { return { type: 'answer', sdp: 'mock-answer' }; }
+  async setLocalDescription(description) { this.localDescription = description; }
+  async setRemoteDescription(description) { this.remoteDescription = description; }
+  async addIceCandidate(candidate) { this.addedCandidates.push(candidate); }
+  close() { this.connectionState = 'closed'; }
+  emitCandidate(candidate) {
+    const event = new Event('icecandidate');
+    Object.defineProperty(event, 'candidate', { value: candidate });
+    this.dispatchEvent(event);
+  }
+}
+
+function installMocks() {
+  const saved = {
+    WebSocket: globalThis.WebSocket,
+    RTCPeerConnection: globalThis.RTCPeerConnection,
+    location: globalThis.location,
+    turnConfig: globalThis.DROPBEAM_TURN_CONFIG,
+  };
+  MockWebSocket.instances = [];
+  MockPeerConnection.instances = [];
+  globalThis.WebSocket = MockWebSocket;
+  globalThis.RTCPeerConnection = MockPeerConnection;
+  globalThis.location = { protocol: 'https:', host: 'dropbeam.example' };
+  globalThis.DROPBEAM_TURN_CONFIG = undefined;
+  return () => {
+    globalThis.WebSocket = saved.WebSocket;
+    globalThis.RTCPeerConnection = saved.RTCPeerConnection;
+    globalThis.location = saved.location;
+    globalThis.DROPBEAM_TURN_CONFIG = saved.turnConfig;
+  };
+}
+
+async function until(predicate) {
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    if (predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  assert.fail('Timed out waiting for WebRTC signaling action.');
+}
+
+test('room creator offers after a peer joins and sends file and clipboard data on the DataChannel', async () => {
+  const restore = installMocks();
+  try {
+    const statuses = [];
+    const channelOpened = [];
+    const client = new WebRtcClient({
+      onStatus: (status) => statuses.push(status),
+      onDataChannel: (channel) => channelOpened.push(channel),
+      turnConfig: { urls: 'turn:relay.example', username: 'user', credential: 'secret' },
+    });
+
+    const creating = client.createRoom('ABC234');
+    await until(() => MockWebSocket.instances.length === 1);
+    const socket = MockWebSocket.instances[0];
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(socket.url, 'wss://dropbeam.example');
+    assert.deepEqual(socket.sent, [{ type: 'create', roomCode: 'ABC234' }]);
+    socket.receive({ type: 'room-created', roomCode: 'ABC234' });
+    assert.equal(await creating, 'ABC234');
+
+    socket.receive({ type: 'peer-joined', roomCode: 'ABC234' });
+    await until(() => socket.sent.some((message) => message.type === 'offer'));
+    assert.equal(socket.sent.find((message) => message.type === 'offer').data.sdp, 'mock-offer');
+
+    const peerConnection = MockPeerConnection.instances[0];
+    assert.deepEqual(peerConnection.iceServers, [
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'turn:relay.example', username: 'user', credential: 'secret' },
+    ]);
+    peerConnection.emitCandidate({ candidate: 'candidate-line' });
+    assert.ok(socket.sent.some((message) => message.type === 'ice'));
+
+    peerConnection.dataChannel.open();
+    assert.equal(client.isConnected, true);
+    assert.deepEqual(statuses.slice(-1), ['connected']);
+    assert.equal(channelOpened[0], peerConnection.dataChannel);
+    assert.throws(() => client.sendClipboardText('🌈'.repeat(20_000)), /too large/);
+    client.sendClipboardText('hello');
+    assert.deepEqual(JSON.parse(peerConnection.dataChannel.sent[0]), { type: 'clipboard-text', text: 'hello' });
+    client.close();
+  } finally {
+    restore();
+  }
+});
+
+test('joining peer answers the creator offer and flushes early ICE candidates', async () => {
+  const restore = installMocks();
+  try {
+    const client = new WebRtcClient();
+    const joining = client.joinRoom('ABC234');
+    await until(() => MockWebSocket.instances.length === 1);
+    const socket = MockWebSocket.instances[0];
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    socket.receive({ type: 'room-joined', roomCode: 'ABC234' });
+    assert.equal(await joining, 'ABC234');
+
+    socket.receive({ type: 'ice', data: { candidate: 'early-candidate' } });
+    socket.receive({ type: 'offer', data: { type: 'offer', sdp: 'creator-offer' } });
+    await until(() => socket.sent.some((message) => message.type === 'answer'));
+
+    const peerConnection = MockPeerConnection.instances[0];
+    assert.deepEqual(peerConnection.remoteDescription, { type: 'offer', sdp: 'creator-offer' });
+    assert.deepEqual(peerConnection.addedCandidates, [{ candidate: 'early-candidate' }]);
+    assert.equal(socket.sent.find((message) => message.type === 'answer').data.sdp, 'mock-answer');
+    client.close();
+  } finally {
+    restore();
+  }
+});
+
+test('DataChannel messages are processed in order even when a message handler is async', async () => {
+  const restore = installMocks();
+  try {
+    const handled = [];
+    let releaseFirst;
+    const firstMessageGate = new Promise((resolve) => { releaseFirst = resolve; });
+    const client = new WebRtcClient({
+      onData: async (message) => {
+        if (message === 'first') {
+          handled.push('first-start');
+          await firstMessageGate;
+          handled.push('first-done');
+        } else {
+          handled.push(message);
+        }
+      },
+    });
+    const creating = client.createRoom('ABC234');
+    await until(() => MockWebSocket.instances.length === 1);
+    const socket = MockWebSocket.instances[0];
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    socket.receive({ type: 'room-created', roomCode: 'ABC234' });
+    await creating;
+    socket.receive({ type: 'peer-joined', roomCode: 'ABC234' });
+    await until(() => socket.sent.some((message) => message.type === 'offer'));
+    const channel = MockPeerConnection.instances[0].dataChannel;
+    channel.open();
+    channel.receive('first');
+    channel.receive('second');
+    await until(() => handled.length > 0);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.deepEqual(handled, ['first-start']);
+    releaseFirst();
+    await until(() => handled.length === 3);
+    assert.deepEqual(handled, ['first-start', 'first-done', 'second']);
+    client.close();
+  } finally {
+    restore();
+  }
+});
