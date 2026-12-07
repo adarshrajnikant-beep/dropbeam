@@ -10,6 +10,7 @@ DropBeam is a zero-login web app for transferring files and text clipboard conte
 - Peers join a one-to-one room using a fixed-length, six-character uppercase room code from an unambiguous alphabet (`A-Z`, `2-9`, excluding `I`, `O`, `0`, and `1`). Reject malformed codes and unknown rooms with a clear client-visible error.
 - Use the signaling socket only to create/join rooms and exchange WebRTC session descriptions (offer/answer) and ICE candidates. Do not send file or clipboard payloads through the server.
 - A room has at most two connected peers. Reject an additional peer with a clear “room full” error; do not replace either current peer.
+- Limit each client address to 20 room create/join actions per minute to slow room-code guessing and room spam. Behind a trusted proxy, configure the server to use its forwarded client address.
 - On peer or signaling disconnect, notify the other peer when possible and remove the disconnected peer and room state. No account or persistent room data is required.
 
 ### WebRTC connection and payloads
@@ -33,12 +34,12 @@ DropBeam is a zero-login web app for transferring files and text clipboard conte
 
 - Set the DataChannel `bufferedAmountLowThreshold` to 256 KiB. The sender must pause adding chunks when `bufferedAmount` reaches or exceeds 1 MiB, and resume after the low-buffer event brings it below the low threshold.
 - Process chunks incrementally and avoid building an additional full-size concatenated copy of a file where browser APIs allow. Keep progress based on bytes sent/received.
-- Files larger than 100 MB are supported on a best-effort basis using the same chunk protocol and backpressure. Report browser storage, memory, or implementation-limit failures clearly; do not promise resumability or universal completion for very large files.
+- Files larger than 100 MB are supported on a best-effort basis up to the v1 hard limit of 128 MiB (134,217,728 bytes). Reject larger files before hashing or buffering them and report the limit clearly. Browser storage or memory limits can still prevent completion below the cap; do not promise resumability or universal completion for very large files.
 
 ## Failures and edge cases
 
 - **Disconnect mid-transfer:** Mark the active transfer failed, discard partial received data, release resources, and allow the user to restart from the beginning. V1 does not resume transfers.
-- **Files over 100 MB:** Continue using chunks and backpressure. If the browser cannot safely buffer, hash, or save the file, stop cleanly, report the limit, and leave no partial file presented as complete.
+- **Files over 100 MB:** Continue using chunks and backpressure up to 128 MiB. Reject larger transfers before allocation. If the browser cannot safely buffer, hash, or save an allowed file, stop cleanly, release partial buffers, report the limit, and leave no partial file presented as complete.
 - **Invalid room code:** Reject codes that do not match the six-character alphabet and show a useful validation message. A well-formed code with no active room must also produce a clear not-found/expired-room result.
 - **Duplicate peers:** Permit only two peers per room. Reject a third peer without disconnecting or replacing either existing peer.
 - **Peer connection failure:** Surface a connection error and let users retry or create/join a room again. Do not report a transfer as started until the DataChannel is open.

@@ -202,7 +202,12 @@ export class WebRtcClient {
     const peerConnection = new RTCPeerConnection({ iceServers: configuredIceServers(this.#turnConfig) });
     this.#peerConnection = peerConnection;
     peerConnection.addEventListener('icecandidate', (event) => {
-      if (event.candidate) this.#sendSignal('ice', event.candidate.toJSON?.() ?? event.candidate);
+      if (!event.candidate) return;
+      try {
+        this.#sendSignal('ice', event.candidate.toJSON?.() ?? event.candidate);
+      } catch (error) {
+        this.#onError(error);
+      }
     });
     peerConnection.addEventListener('connectionstatechange', () => {
       if (peerConnection.connectionState === 'failed') {

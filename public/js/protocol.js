@@ -1,6 +1,7 @@
 export const CHUNK_SIZE = 64 * 1024;
 export const BACKPRESSURE_HIGH_WATERMARK = 1024 * 1024;
 export const BACKPRESSURE_LOW_WATERMARK = 256 * 1024;
+export const MAX_TRANSFER_SIZE = 128 * 1024 * 1024;
 
 export const MESSAGE_TYPES = Object.freeze({
   FILE_META: 'file-meta',
@@ -27,6 +28,9 @@ function asUint8Array(value) {
 async function toArrayBuffer(value) {
   if (typeof Blob !== 'undefined' && value instanceof Blob) return value.arrayBuffer();
   const bytes = asUint8Array(value);
+  if (bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength && bytes.buffer instanceof ArrayBuffer) {
+    return bytes.buffer;
+  }
   return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
 }
 
@@ -38,6 +42,12 @@ export async function computeSha256Hex(value) {
 function getSourceSize(source) {
   if (typeof Blob !== 'undefined' && source instanceof Blob) return source.size;
   return asUint8Array(source).byteLength;
+}
+
+export function validateTransferSize(size) {
+  if (!Number.isSafeInteger(size) || size < 0) throw new RangeError('File size must be a non-negative safe integer.');
+  if (size > MAX_TRANSFER_SIZE) throw new RangeError('File exceeds the v1 transfer limit of 128 MiB.');
+  return size;
 }
 
 async function getChunk(source, start, end) {
@@ -144,12 +154,13 @@ export class ChunkedSender {
     const channel = this.#channel;
     const onLow = () => this.#wakeWaiters.forEach((wake) => wake());
     const onClose = () => this.abort('DataChannel disconnected.');
+    let metadataSent = false;
     if ('bufferedAmountLowThreshold' in channel) channel.bufferedAmountLowThreshold = this.#lowWatermark;
     const removeLowListener = addChannelListener(channel, 'bufferedamountlow', onLow);
     const removeCloseListener = addChannelListener(channel, 'close', onClose);
 
     try {
-      const totalSize = getSourceSize(source);
+      const totalSize = validateTransferSize(getSourceSize(source));
       const chunkCount = Math.ceil(totalSize / CHUNK_SIZE);
       const sha256 = await computeSha256Hex(source);
       this.#throwIfAborted();
@@ -164,6 +175,7 @@ export class ChunkedSender {
         sha256,
       };
       sendControlMessage(channel, metadata);
+      metadataSent = true;
 
       let sentBytes = 0;
       for (let index = 0; index < chunkCount; index += 1) {
@@ -183,6 +195,7 @@ export class ChunkedSender {
       sendControlMessage(channel, { type: MESSAGE_TYPES.FILE_COMPLETE, transferId });
       return metadata;
     } catch (error) {
+      if (!this.#abortReason && metadataSent) this.abort(error.message || 'Transfer failed.');
       if (this.#abortReason) throw new Error(this.#abortReason, { cause: error });
       throw error;
     } finally {
@@ -257,6 +270,7 @@ function validateMetadata(metadata) {
     throw new TypeError('File metadata requires filename and MIME type strings.');
   }
   if (!Number.isSafeInteger(metadata.size) || metadata.size < 0) throw new TypeError('Invalid file size.');
+  validateTransferSize(metadata.size);
   if (metadata.chunkSize !== CHUNK_SIZE) throw new TypeError('Unsupported file chunk size.');
   const expectedChunkCount = Math.ceil(metadata.size / CHUNK_SIZE);
   if (!Number.isSafeInteger(metadata.chunkCount) || metadata.chunkCount !== expectedChunkCount) {
@@ -326,12 +340,26 @@ export class ChunkedReceiver {
       return this.#fail('File transfer ended before all declared bytes arrived.');
     }
 
-    const blob = new Blob(active.chunks, { type: active.metadata.mimeType });
-    const digest = await computeSha256Hex(blob);
-    if (this.#active !== active) throw new Error('Transfer was aborted or disconnected during verification.');
-    if (digest !== active.metadata.sha256) return this.#fail('File SHA-256 digest does not match.');
-    this.#active = undefined;
-    return { ...active.metadata, blob };
+    try {
+      const bytes = new Uint8Array(active.receivedBytes);
+      let offset = 0;
+      for (const chunk of active.chunks) {
+        bytes.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      active.chunks.length = 0;
+      const digest = await computeSha256Hex(bytes);
+      if (this.#active !== active) throw new Error('Transfer was aborted or disconnected during verification.');
+      if (digest !== active.metadata.sha256) throw new Error('File SHA-256 digest does not match.');
+      this.#active = undefined;
+      const blob = new Blob([bytes], { type: active.metadata.mimeType });
+      return { ...active.metadata, blob };
+    } catch (error) {
+      if (this.#active === active) this.#active = undefined;
+      throw error;
+    } finally {
+      active.chunks.length = 0;
+    }
   }
 
   abort(transferId) {

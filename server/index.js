@@ -17,6 +17,39 @@ const CONTENT_TYPES = new Map([
   ['.svg', 'image/svg+xml'],
   ['.webp', 'image/webp'],
 ]);
+const MAX_ROOM_ACTIONS = 20;
+const ROOM_ACTION_WINDOW_MS = 60_000;
+const MAX_TRACKED_CLIENTS = 10_000;
+
+function createRoomActionRateLimiter() {
+  const attemptsByAddress = new Map();
+  return (address) => {
+    const now = Date.now();
+    let entry = attemptsByAddress.get(address);
+    if (!entry || now - entry.windowStartedAt >= ROOM_ACTION_WINDOW_MS) {
+      entry = { windowStartedAt: now, count: 0 };
+    }
+    if (entry.count >= MAX_ROOM_ACTIONS) return false;
+    entry.count += 1;
+    attemptsByAddress.delete(address);
+    attemptsByAddress.set(address, entry);
+    while (attemptsByAddress.size > MAX_TRACKED_CLIENTS) {
+      attemptsByAddress.delete(attemptsByAddress.keys().next().value);
+    }
+    return true;
+  };
+}
+
+function getClientAddress(request) {
+  if (process.env.DROPBEAM_TRUST_PROXY === 'true') {
+    const forwardedFor = request.headers['x-forwarded-for'];
+    if (typeof forwardedFor === 'string') {
+      const forwardedAddress = forwardedFor.split(',').at(-1)?.trim();
+      if (forwardedAddress) return forwardedAddress;
+    }
+  }
+  return request.socket.remoteAddress ?? 'unknown';
+}
 
 function sendJson(socket, message) {
   if (socket.readyState === WebSocket.OPEN) {
@@ -32,6 +65,27 @@ function isSignalData(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+function isAllowedWebSocketOrigin(request) {
+  const origin = request.headers.origin;
+  if (origin === undefined) return true;
+  try {
+    const originUrl = new URL(origin);
+    if (!['http:', 'https:'].includes(originUrl.protocol)) return false;
+    const configuredOrigin = process.env.DROPBEAM_ALLOWED_ORIGIN;
+    if (configuredOrigin) return originUrl.origin === new URL(configuredOrigin).origin;
+    const forwardedProtocol = request.headers['x-forwarded-proto']?.split(',')[0]?.trim().toLowerCase();
+    const expectedProtocol = request.socket.encrypted || forwardedProtocol === 'https' ? 'https:' : 'http:';
+    return originUrl.protocol === expectedProtocol
+      && originUrl.host.toLowerCase() === request.headers.host?.toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
+function rejectWebSocketUpgrade(socket, statusCode, statusText) {
+  socket.end(`HTTP/1.1 ${statusCode} ${statusText}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+}
+
 function sendNotFound(response) {
   response.writeHead(404, {
     'content-type': 'application/json; charset=utf-8',
@@ -41,7 +95,14 @@ function sendNotFound(response) {
 }
 
 async function handleHttpRequest(request, response) {
-  const requestUrl = new URL(request.url ?? '/', 'http://localhost');
+  let requestUrl;
+  try {
+    requestUrl = new URL(request.url ?? '/', 'http://localhost');
+  } catch {
+    response.writeHead(400, { 'content-type': 'application/json; charset=utf-8' });
+    response.end(JSON.stringify({ error: 'BAD_REQUEST', message: 'Malformed request URL.' }));
+    return;
+  }
   if (request.method === 'GET' && requestUrl.pathname === '/health') {
     response.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
     response.end(JSON.stringify({ status: 'ok' }));
@@ -95,7 +156,7 @@ async function handleHttpRequest(request, response) {
   }
 }
 
-function handleClientMessage(socket, rawData, rooms) {
+function handleClientMessage(socket, rawData, rooms, request, allowRoomAction) {
   let message;
   try {
     message = JSON.parse(rawData.toString());
@@ -116,6 +177,11 @@ function handleClientMessage(socket, rawData, rooms) {
         'MALFORMED_ROOM_CODE',
         'Room code must be six uppercase characters from A-H, J-N, P-Z, or 2-9.',
       );
+      return;
+    }
+
+    if (!allowRoomAction(getClientAddress(request))) {
+      sendError(socket, 'RATE_LIMITED', 'Too many room actions. Wait a minute and try again.');
       return;
     }
 
@@ -164,16 +230,30 @@ function handleClientMessage(socket, rawData, rooms) {
 
 export function createSignalingServer() {
   const rooms = new RoomManager();
+  const allowRoomAction = createRoomActionRateLimiter();
   const server = createServer(handleHttpRequest);
-  const webSocketServer = new WebSocketServer({ server, maxPayload: 64 * 1024 });
+  const webSocketServer = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
 
-  webSocketServer.on('connection', (socket) => {
+  server.on('upgrade', (request, socket, head) => {
+    if (!isAllowedWebSocketOrigin(request)) {
+      rejectWebSocketUpgrade(socket, 403, 'Forbidden');
+      return;
+    }
+    webSocketServer.handleUpgrade(request, socket, head, (webSocket) => {
+      webSocketServer.emit('connection', webSocket, request);
+    });
+  });
+
+  webSocketServer.on('connection', (socket, request) => {
+    socket.on('error', (error) => {
+      console.warn('Signaling WebSocket error:', error.code ?? 'UNKNOWN');
+    });
     socket.on('message', (rawData, isBinary) => {
       if (isBinary) {
         sendError(socket, 'INVALID_MESSAGE', 'Signaling messages must be JSON text.');
         return;
       }
-      handleClientMessage(socket, rawData, rooms);
+      handleClientMessage(socket, rawData, rooms, request, allowRoomAction);
     });
 
     socket.on('close', () => {

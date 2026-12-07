@@ -164,6 +164,8 @@ test('room creator offers after a peer joins and sends file and clipboard data o
     assert.equal(peerConnection.dataChannel.readyState, 'closed');
     assert.throws(() => client.sendClipboardText('after disconnect'), /Connect to a peer/);
     await assert.rejects(client.sendFile(new Blob(['file'])), /Connect to a peer/);
+    socket.close();
+    assert.doesNotThrow(() => peerConnection.emitCandidate({ candidate: 'late-candidate' }));
     client.close();
   } finally {
     restore();

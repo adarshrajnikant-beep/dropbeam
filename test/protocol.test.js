@@ -4,12 +4,14 @@ import {
   BACKPRESSURE_HIGH_WATERMARK,
   BACKPRESSURE_LOW_WATERMARK,
   CHUNK_SIZE,
+  MAX_TRANSFER_SIZE,
   ChunkedReceiver,
   ChunkedSender,
   MESSAGE_TYPES,
   computeSha256Hex,
   createClipboardTextMessage,
   parseClipboardTextMessage,
+  validateTransferSize,
 } from '../public/js/protocol.js';
 
 class MockDataChannel extends EventTarget {
@@ -76,6 +78,24 @@ test('protocol constants match the v1 transfer limits and message names', () => 
     'file-abort',
     'clipboard-text',
   ]);
+});
+
+test('transfer size limit rejects oversized sender inputs and peer metadata before buffering', () => {
+  assert.equal(validateTransferSize(MAX_TRANSFER_SIZE), MAX_TRANSFER_SIZE);
+  assert.throws(() => validateTransferSize(MAX_TRANSFER_SIZE + 1), /128 MiB/);
+
+  const receiver = new ChunkedReceiver();
+  assert.throws(() => receiver.start({
+    type: MESSAGE_TYPES.FILE_META,
+    transferId: 'oversized',
+    filename: 'large.bin',
+    mimeType: 'application/octet-stream',
+    size: MAX_TRANSFER_SIZE + 1,
+    chunkSize: CHUNK_SIZE,
+    chunkCount: Math.ceil((MAX_TRANSFER_SIZE + 1) / CHUNK_SIZE),
+    sha256: '0'.repeat(64),
+  }), /128 MiB/);
+  assert.equal(receiver.isReceiving, false);
 });
 
 test('small, exact-multiple, and non-multiple files chunk at exactly 64 KiB and reassemble', async (t) => {
@@ -162,6 +182,23 @@ test('sender aborts cleanly while waiting for backpressure and emits file-abort'
   await assert.rejects(sending, /user cancelled/);
   const abort = controlMessages(channel.messages).find(({ type }) => type === MESSAGE_TYPES.FILE_ABORT);
   assert.deepEqual(abort, { type: MESSAGE_TYPES.FILE_ABORT, transferId: 'cancel-me', reason: 'user cancelled' });
+});
+
+test('sender sends file-abort after a channel send failure to release receiver buffers', async () => {
+  const channel = new MockDataChannel();
+  const originalSend = channel.send.bind(channel);
+  let chunksSent = 0;
+  channel.send = (data) => {
+    if (typeof data !== 'string' && ++chunksSent === 2) throw new Error('mock chunk send failure');
+    originalSend(data);
+  };
+  const sender = new ChunkedSender(channel);
+  await assert.rejects(sender.send(new Uint8Array(CHUNK_SIZE * 2), { transferId: 'failed-send' }), /mock chunk send failure/);
+  assert.equal(controlMessages(channel.messages).at(-1).type, MESSAGE_TYPES.FILE_ABORT);
+
+  const receiver = new ChunkedReceiver();
+  for (const message of channel.messages) await receiver.handle(message);
+  assert.equal(receiver.isReceiving, false);
 });
 
 test('receiver abort and disconnect discard partial chunks', async () => {

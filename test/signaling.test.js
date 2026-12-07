@@ -15,8 +15,8 @@ let baseUrl;
 let wsUrl;
 const clients = new Set();
 
-async function connect() {
-  const socket = new WebSocket(wsUrl);
+async function connect(headers = {}) {
+  const socket = new WebSocket(wsUrl, { headers });
   clients.add(socket);
   socket.on('close', () => clients.delete(socket));
   socket.__pendingMessages = [];
@@ -114,6 +114,47 @@ test('root serves the frontend and static paths cannot escape public/', async ()
 
   const escaped = await fetch(`${baseUrl}/%2e%2e%2fserver%2findex.js`);
   assert.equal(escaped.status, 404);
+});
+
+test('WebSocket signaling rejects cross-origin browser connections', async () => {
+  const socket = new WebSocket(wsUrl, { headers: { origin: 'https://attacker.example' } });
+  socket.on('error', () => {});
+  const response = await new Promise((resolve) => socket.once('unexpected-response', (_request, result) => resolve(result)));
+  assert.equal(response.statusCode, 403);
+  socket.terminate();
+});
+
+test('WebSocket signaling rejects same-host connections with a different scheme', async () => {
+  const sameHostDifferentScheme = new WebSocket(wsUrl, {
+    headers: { origin: `https://${new URL(baseUrl).host}` },
+  });
+  sameHostDifferentScheme.on('error', () => {});
+  const response = await new Promise((resolve) => {
+    sameHostDifferentScheme.once('unexpected-response', (_request, result) => resolve(result));
+  });
+  assert.equal(response.statusCode, 403);
+  sameHostDifferentScheme.terminate();
+});
+
+test('WebSocket socket errors are handled without becoming unhandled errors', async () => {
+  const client = await connect();
+  const serverSocket = [...app.webSocketServer.clients].find((socket) => socket.readyState === WebSocket.OPEN);
+  const originalWarn = console.warn;
+  console.warn = () => {};
+  try {
+    assert.doesNotThrow(() => serverSocket.emit('error', Object.assign(new Error('synthetic socket error'), { code: 'EPIPE' })));
+  } finally {
+    console.warn = originalWarn;
+  }
+  await closeClient(client);
+});
+
+test('WebSocket payloads above the 64 KiB signaling limit are closed', async () => {
+  const socket = await connect();
+  const closed = once(socket, 'close');
+  socket.send(JSON.stringify({ type: 'offer', data: { sdp: 'x'.repeat(70 * 1024) } }));
+  const [code] = await closed;
+  assert.equal(code, 1009);
 });
 
 test('a peer can create a room and a second peer can join it', async () => {
@@ -218,4 +259,34 @@ test('invalid JSON and unsupported message types are rejected', async () => {
   assert.equal((await nextMessage(socket)).code, 'INVALID_MESSAGE');
   socket.send(JSON.stringify({ type: 'clipboard', data: 'not relayed by signaling' }));
   assert.equal((await nextMessage(socket)).code, 'UNKNOWN_MESSAGE_TYPE');
+});
+
+test('room create and join actions are rate-limited to reduce room-code guessing', async () => {
+  const previousTrustProxy = process.env.DROPBEAM_TRUST_PROXY;
+  process.env.DROPBEAM_TRUST_PROXY = 'true';
+  let socket;
+  try {
+    socket = await connect({ 'x-forwarded-for': '198.51.100.10' });
+    let wasLimited = false;
+
+    for (let attempt = 0; attempt < 21; attempt += 1) {
+      const lowCharacter = String.fromCharCode(50 + (attempt % 8));
+      const highCharacter = String.fromCharCode(50 + (Math.floor(attempt / 8) % 8));
+      socket.send(JSON.stringify({ type: 'join', roomCode: `ZZZZ${lowCharacter}${highCharacter}` }));
+      const response = await nextMessage(socket);
+      if (response.code === 'RATE_LIMITED') {
+        wasLimited = true;
+        break;
+      }
+      assert.equal(response.code, 'ROOM_NOT_FOUND');
+    }
+
+    assert.equal(wasLimited, true);
+    socket.send(JSON.stringify({ type: 'create', roomCode: 'AA2222' }));
+    assert.equal((await nextMessage(socket)).code, 'RATE_LIMITED');
+  } finally {
+    if (socket) await closeClient(socket);
+    if (previousTrustProxy === undefined) delete process.env.DROPBEAM_TRUST_PROXY;
+    else process.env.DROPBEAM_TRUST_PROXY = previousTrustProxy;
+  }
 });

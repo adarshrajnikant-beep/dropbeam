@@ -1,4 +1,5 @@
 import { ChunkedReceiver, MESSAGE_TYPES } from './protocol.js';
+import { trimHistory } from './history.js';
 import { encodeQrMatrix } from './qr.js';
 import { applyConnectionState } from './ui-state.js';
 import { WebRtcClient } from './webrtc.js';
@@ -198,6 +199,7 @@ function addReceivedFile({ filename, blob }) {
   const objectUrl = URL.createObjectURL(blob);
   const card = document.createElement('div');
   card.className = 'received-file';
+  card.dataset.objectUrl = objectUrl;
   const main = document.createElement('div');
   main.className = 'received-file-main';
   const name = document.createElement('strong');
@@ -215,6 +217,9 @@ function addReceivedFile({ filename, blob }) {
   download.textContent = 'Download';
   card.append(main, verified, download);
   elements.receivedFiles.prepend(card);
+  trimHistory(elements.receivedFiles, 20, (oldest) => {
+    if (oldest.dataset.objectUrl) URL.revokeObjectURL(oldest.dataset.objectUrl);
+  });
 
   const automaticDownload = document.createElement('a');
   automaticDownload.href = objectUrl;
@@ -223,8 +228,17 @@ function addReceivedFile({ filename, blob }) {
   document.body.append(automaticDownload);
   automaticDownload.click();
   automaticDownload.remove();
-  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
-  elements.fileNotice.textContent = `${filename} received and verified. Download started.`;
+  window.setTimeout(() => {
+    URL.revokeObjectURL(objectUrl);
+    if (download.isConnected) {
+      download.removeAttribute('href');
+      download.removeAttribute('download');
+      download.textContent = 'Download link expired';
+      download.classList.add('download-expired');
+      download.setAttribute('aria-disabled', 'true');
+    }
+  }, 60_000);
+  elements.fileNotice.textContent = `${filename} received and verified. Use Download if your browser did not start it automatically.`;
   elements.fileTransfer.hidden = true;
   activeTransferDirection = undefined;
   currentReceiveMetadata = undefined;
@@ -252,6 +266,7 @@ function addReceivedClipboard(message) {
   footer.append(status, copy);
   item.append(textArea, footer);
   elements.receivedClipboard.prepend(item);
+  trimHistory(elements.receivedClipboard, 20);
 }
 
 async function handlePeerData(data) {
