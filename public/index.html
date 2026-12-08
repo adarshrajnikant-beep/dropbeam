@@ -114,8 +114,6 @@
               <button id="createRoomButton" class="button button-primary" type="button">
                 <span aria-hidden="true">＋</span> Create room
               </button>
-              <label for="createRoomPinInput">Optional 4-digit room PIN</label>
-              <input id="createRoomPinInput" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" placeholder="No PIN">
             </div>
             <div class="vertical-divider" aria-hidden="true"><span>or</span></div>
             <form id="joinForm" class="join-column">
@@ -125,8 +123,6 @@
                 <input id="roomCodeInput" name="roomCode" type="text" inputmode="text" autocomplete="off" autocapitalize="characters" maxlength="6" minlength="6" pattern="[A-HJ-NP-Z2-9]{6}" placeholder="ABC234" aria-describedby="roomCodeHelp" required>
                 <button id="joinRoomButton" class="button button-secondary" type="submit">Join room</button>
               </div>
-              <label for="joinRoomPinInput">Room PIN, if set</label>
-              <input id="joinRoomPinInput" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" placeholder="Optional 4-digit PIN">
               <div class="scan-controls">
                 <button id="scanQrButton" class="button button-small button-secondary" type="button">Scan QR with camera</button>
                 <button id="stopScanButton" class="button button-small button-secondary" type="button" hidden>Stop scan</button>

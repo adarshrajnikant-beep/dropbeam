@@ -13,7 +13,7 @@ DropBeam moves files and plain text between a phone and a laptop with no account
 - With a receiver-selected save-to-disk destination, transfers up to 50 GiB (53.7 GB) are supported on a best-effort basis without retaining the file in memory. The Blob download fallback is limited to 128 MiB; larger files need a browser with the File System Access API.
 - Power features include sequential multi-file queues, live speed and ETA, per-session transfer history, light/dark theme, camera QR scanning where supported, toast alerts, and optional chimes.
 - Connected peers exchange a small DataChannel keepalive every 15 seconds. If signaling briefly drops, DropBeam reconnects and resumes the same temporary room session; either device can end it with **Disconnect / Leave Room**.
-- Standout tools include optional four-digit room PINs, 15-second burn-after-reading text, a live shared scratchpad, pause/resume file sending, folder selection with relative paths, and desktop screen sharing.
+- Standout tools include 15-second burn-after-reading text, a live shared scratchpad, pause/resume file sending, folder selection with relative paths, and desktop screen sharing.
 - STUN helps peers connect directly. If a network requires relay, optional TURN can be configured; TURN may carry the transfer traffic.
 
 ## Run locally

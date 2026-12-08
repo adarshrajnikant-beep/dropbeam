@@ -20,13 +20,13 @@ DropBeam is a zero-login phone-to-laptop app for direct peer-to-peer file and te
 - Implemented a responsive, dependency-free browser interface for room creation/joining, QR sharing, file transfer, and clipboard text.
 - Implemented WebRTC offer/answer/ICE negotiation and ordered DataChannel transfer. Files use 64 KiB chunks, backpressure, a 128 MiB in-memory fallback cap, and SHA-256 verification; direct-to-disk transfers support up to 50 GiB on a best-effort basis. Text and files do not pass through server storage.
 - Added mobile-friendly product information, privacy and security highlights, and author/repository attribution to the page.
-- Added optional four-digit room PIN protection, timed burn-after-reading text, a debounced live scratchpad, pause/resume file controls, folder queueing with relative paths, and WebRTC desktop screen sharing.
+- Added timed burn-after-reading text, a debounced live scratchpad, pause/resume file controls, folder queueing with relative paths, and WebRTC desktop screen sharing.
 
 ## 4. Test
 
 - Automated unit and integration coverage uses Node.js `node:test` for signaling, rooms, WebRTC state, protocol chunking and integrity, history cleanup, QR output, and UI status transitions.
 - Regression cases include oversized WebSocket payloads, cross-origin signaling, rate limits, mid-transfer cleanup, disconnect state synchronization, and the heartbeat timeout.
-- Added regressions for room PIN matching, reserved-room resume, pause/resume with SHA-256 continuity, and burn/scratchpad framing.
+- Added regressions for reserved-room resume, pause/resume with SHA-256 continuity, and burn/scratchpad framing.
 - Run locally with `npm test`; JavaScript syntax can be checked with `find server public/js test -type f -name '*.js' -print0 | xargs -0 -n1 node --check`.
 
 ## 5. Debug

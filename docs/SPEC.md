@@ -49,7 +49,6 @@ DropBeam is a zero-login web app for transferring files and text clipboard conte
 
 ## Optional collaboration features
 
-- Creators may protect a six-character room with a four-digit PIN. Joining requires an exact match; rooms without a PIN keep the original flow.
 - A sender may pause between chunks and resume at the next chunk while preserving the incremental SHA-256 state. `file-pause` and `file-resume` identify the active transfer; abort remains separate.
 - Burn-after-reading clipboard messages carry a 15-second timer. The receiver clears the displayed text and its retained message value at expiry, or on manual wipe.
 - `scratchpad-update` carries plain text up to 20,000 characters and is debounced by the UI. Optional screen sharing uses the existing peer connection and display-capture API; it does not send media through signaling.

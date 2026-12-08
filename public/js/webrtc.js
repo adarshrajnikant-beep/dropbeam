@@ -82,14 +82,14 @@ export class WebRtcClient {
     return this.#dataChannel?.readyState === 'open';
   }
 
-  async createRoom(roomCode, pin) {
+  async createRoom(roomCode) {
     this.#role = 'creator';
-    return this.#requestRoomAction('create', roomCode, pin);
+    return this.#requestRoomAction('create', roomCode);
   }
 
-  async joinRoom(roomCode, pin) {
+  async joinRoom(roomCode) {
     this.#role = 'joiner';
-    return this.#requestRoomAction('join', roomCode, pin);
+    return this.#requestRoomAction('join', roomCode);
   }
 
   sendClipboardText(text, options) {
@@ -213,13 +213,13 @@ export class WebRtcClient {
     }
   }
 
-  async #requestRoomAction(action, roomCode, pin) {
+  async #requestRoomAction(action, roomCode) {
     this.#onStatus('connecting');
     await this.#connectSignaling();
     const response = new Promise((resolve, reject) => {
       this.#roomRequest = { action, resolve, reject };
     });
-    this.#webSocket.send(JSON.stringify({ type: action, roomCode, ...(pin ? { pin } : {}) }));
+    this.#webSocket.send(JSON.stringify({ type: action, roomCode }));
     const result = await response;
     this.#roomCode = result.roomCode;
     this.#sessionToken = result.sessionToken;

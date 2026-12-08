@@ -13,7 +13,7 @@ const ROOM_CODE_PATTERN = /^[A-HJ-NP-Z2-9]{6}$/;
 
 const elements = Object.fromEntries([
   'connectionStatus', 'connectionStatusText', 'errorBanner', 'errorMessage', 'dismissError',
-  'createRoomButton', 'createRoomPinInput', 'joinRoomPinInput', 'joinForm', 'joinRoomButton', 'roomCodeInput', 'sharePanel', 'leaveRoomButton',
+  'createRoomButton', 'joinForm', 'joinRoomButton', 'roomCodeInput', 'sharePanel', 'leaveRoomButton',
   'roomCodeDisplay', 'copyCodeButton', 'shareUrlInput', 'copyLinkButton', 'waitingHint', 'qrCode',
   'transferPanel', 'transferConnectionStatus', 'transferConnectionStatusText', 'dropZone', 'fileInput', 'fileTransfer', 'fileName', 'fileMeta',
   'abortTransferButton', 'pauseTransferButton', 'progressBar', 'transferStatus', 'transferSpeed', 'fileNotice',
@@ -259,14 +259,14 @@ function createClient() {
   return client;
 }
 
-async function joinOrCreate(action, roomCode, pin) {
+async function joinOrCreate(action, roomCode) {
   clearError();
   const current = createClient();
   elements.createRoomButton.disabled = true;
   elements.joinRoomButton.disabled = true;
   try {
-    if (action === 'create') await current.createRoom(roomCode, pin);
-    else await current.joinRoom(roomCode, pin);
+    if (action === 'create') await current.createRoom(roomCode);
+    else await current.joinRoom(roomCode);
   } catch (error) {
     setStatus('waiting');
     showError(error);
@@ -799,16 +799,11 @@ elements.soundToggle.addEventListener('click', () => {
 elements.createRoomButton.addEventListener('click', () => {
   const roomCode = makeRoomCode();
   elements.roomCodeInput.value = roomCode;
-  const pin = elements.createRoomPinInput.value.trim();
-  if (pin && !/^\d{4}$/.test(pin)) return showError(new Error('Room PIN must contain exactly four digits.'));
-  void joinOrCreate('create', roomCode, pin || undefined);
+  void joinOrCreate('create', roomCode);
 });
 elements.roomCodeInput.addEventListener('input', () => {
   elements.roomCodeInput.value = normalizeRoomCode(elements.roomCodeInput.value).replace(/[^A-HJ-NP-Z2-9]/g, '').slice(0, 6);
 });
-for (const pinInput of [elements.createRoomPinInput, elements.joinRoomPinInput]) {
-  pinInput.addEventListener('input', () => { pinInput.value = pinInput.value.replace(/\D/g, '').slice(0, 4); });
-}
 elements.joinForm.addEventListener('submit', (event) => {
   event.preventDefault();
   const roomCode = normalizeRoomCode(elements.roomCodeInput.value);
@@ -817,9 +812,7 @@ elements.joinForm.addEventListener('submit', (event) => {
     return;
   }
   elements.roomCodeInput.value = roomCode;
-  const pin = elements.joinRoomPinInput.value.trim();
-  if (pin && !/^\d{4}$/.test(pin)) return showError(new Error('Room PIN must contain exactly four digits.'));
-  void joinOrCreate('join', roomCode, pin || undefined);
+  void joinOrCreate('join', roomCode);
 });
 elements.copyCodeButton.addEventListener('click', () => {
   void copyText(elements.roomCodeDisplay.textContent, elements.roomCodeInput, elements.copyCodeButton);

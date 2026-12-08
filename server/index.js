@@ -259,16 +259,14 @@ function handleClientMessage(socket, rawData, rooms, request, allowRoomAction) {
     }
 
     const result = message.type === 'create'
-      ? rooms.create(message.roomCode, socket, message.pin)
-      : rooms.join(message.roomCode, socket, message.pin);
+      ? rooms.create(message.roomCode, socket)
+      : rooms.join(message.roomCode, socket);
 
     if (!result.ok) {
       const messages = {
         ROOM_EXISTS: 'That room code is already in use.',
         ROOM_NOT_FOUND: 'That room does not exist or has expired.',
         ROOM_FULL: 'That room already has two peers.',
-        INVALID_ROOM_PIN: 'Room PIN must contain exactly four digits.',
-        INCORRECT_ROOM_PIN: 'Incorrect room PIN.',
         ALREADY_IN_ROOM: 'This connection is already in a room.',
       };
       sendError(socket, result.code, messages[result.code] ?? 'Unable to join room.');
