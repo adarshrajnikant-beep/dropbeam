@@ -29,7 +29,7 @@ DropBeam is a zero-login web app for transferring files and text clipboard conte
 2. The v1 chunk size is 64 KiB (65,536 bytes). Send file bytes as binary DataChannel messages in order. Every chunk except the final chunk is exactly 64 KiB; the final chunk contains the remaining bytes. A zero-byte file has zero chunks.
 3. The receiver validates the metadata and expected byte/chunk counts, then associates binary messages with the active transfer. Because the channel is ordered and reliable, no per-chunk sequence header is needed in v1. Send a JSON `file-complete` control message with the transfer ID after all chunks.
 4. The receiver verifies the received length and SHA-256 digest before reporting success or exposing the completed file. A mismatch fails the transfer and reports an integrity error.
-5. Use JSON control messages for `file-meta`, `file-ready`, `file-chunk-ack`, `file-complete`, `file-abort`, `clipboard-text`, and `keepalive`; use binary messages only for file chunks. `file-complete` contains the final lowercase SHA-256 digest. A `file-abort` contains the transfer ID and an optional reason. A `clipboard-text` message contains a `text` string. Ignore `keepalive` messages without changing transfer state. Ignore or reject malformed, out-of-order, or unexpected messages with a transfer error and clean up that transfer.
+5. Use JSON control messages for `file-meta`, `file-ready`, `file-chunk-ack`, `file-complete`, `file-abort`, `file-pause`, `file-resume`, `clipboard-text`, `scratchpad-update`, and `keepalive`; use binary messages only for file chunks. `file-complete` contains the final lowercase SHA-256 digest. A `file-abort` contains the transfer ID and an optional reason. A `clipboard-text` message contains a `text` string and may include `burnAfterSeconds: 15`. Ignore `keepalive` messages without changing transfer state. Ignore or reject malformed, out-of-order, or unexpected messages with a transfer error and clean up that transfer.
 6. The sender waits for the receiver's `file-ready` response before sending file bytes. It hashes each 64 KiB slice as it reads and sends the final digest in `file-complete` after every chunk is acknowledged.
 7. The receiver acknowledges a chunk only after writing it to the streaming sink or retaining it for the bounded Blob fallback. The sender permits at most 16 unacknowledged chunks (1 MiB), in addition to DataChannel backpressure, so slow disk writes cannot create an unbounded receiver-side queue.
 
@@ -46,6 +46,14 @@ DropBeam is a zero-login web app for transferring files and text clipboard conte
 - **Invalid room code:** Reject codes that do not match the six-character alphabet and show a useful validation message. A well-formed code with no active room must also produce a clear not-found/expired-room result.
 - **Duplicate peers:** Permit only two peers per room. Reject a third peer without disconnecting or replacing either existing peer.
 - **Peer connection failure:** Surface a connection error and let users retry or create/join a room again. Do not report a transfer as started until the DataChannel is open.
+
+## Optional collaboration features
+
+- Creators may protect a six-character room with a four-digit PIN. Joining requires an exact match; rooms without a PIN keep the original flow.
+- A sender may pause between chunks and resume at the next chunk while preserving the incremental SHA-256 state. `file-pause` and `file-resume` identify the active transfer; abort remains separate.
+- Burn-after-reading clipboard messages carry a 15-second timer. The receiver clears the displayed text and its retained message value at expiry, or on manual wipe.
+- `scratchpad-update` carries plain text up to 20,000 characters and is debounced by the UI. Optional screen sharing uses the existing peer connection and display-capture API; it does not send media through signaling.
+- Folder selection stages each file in the regular queue with its browser-provided relative path when available. Screen sharing depends on browser support and user permission.
 
 ## Session recovery
 

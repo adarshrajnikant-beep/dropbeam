@@ -28,6 +28,7 @@ export class WebRtcClient {
   #onData;
   #onError;
   #onRoom;
+  #onRemoteStream;
   #webSocket;
   #peerConnection;
   #dataChannel;
@@ -51,6 +52,7 @@ export class WebRtcClient {
   #reconnecting = false;
   #resumePending = false;
   #restartRequested = false;
+  #screenStream;
 
   constructor({
     onStatus = () => {},
@@ -58,6 +60,7 @@ export class WebRtcClient {
     onData = () => {},
     onError = () => {},
     onRoom = () => {},
+    onRemoteStream = () => {},
     turnConfig,
     iceDisconnectGracePeriodMs = 5_000,
     reconnectBaseDelayMs = 500,
@@ -68,6 +71,7 @@ export class WebRtcClient {
     this.#onData = onData;
     this.#onError = onError;
     this.#onRoom = onRoom;
+    this.#onRemoteStream = onRemoteStream;
     this.#turnConfig = turnConfig;
     this.#iceDisconnectGracePeriodMs = iceDisconnectGracePeriodMs;
     this.#reconnectBaseDelayMs = reconnectBaseDelayMs;
@@ -78,19 +82,19 @@ export class WebRtcClient {
     return this.#dataChannel?.readyState === 'open';
   }
 
-  async createRoom(roomCode) {
+  async createRoom(roomCode, pin) {
     this.#role = 'creator';
-    return this.#requestRoomAction('create', roomCode);
+    return this.#requestRoomAction('create', roomCode, pin);
   }
 
-  async joinRoom(roomCode) {
+  async joinRoom(roomCode, pin) {
     this.#role = 'joiner';
-    return this.#requestRoomAction('join', roomCode);
+    return this.#requestRoomAction('join', roomCode, pin);
   }
 
-  sendClipboardText(text) {
+  sendClipboardText(text, options) {
     if (!this.isConnected) throw new Error('Connect to a peer before sending clipboard text.');
-    const payload = JSON.stringify(createClipboardTextMessage(text));
+    const payload = JSON.stringify(createClipboardTextMessage(text, options));
     const negotiatedLimit = this.#peerConnection?.sctp?.maxMessageSize;
     const maxMessageSize = Number.isFinite(negotiatedLimit) && negotiatedLimit > 0
       ? Math.min(64 * 1024, negotiatedLimit)
@@ -101,13 +105,13 @@ export class WebRtcClient {
     this.#dataChannel.send(payload);
   }
 
-  async sendFile(file, { onProgress } = {}) {
+  async sendFile(file, { onProgress, filename } = {}) {
     if (!this.isConnected) throw new Error('Connect to a peer before sending a file.');
     if (this.#activeSender) throw new Error('A file transfer is already in progress.');
     const sender = new ChunkedSender(this.#dataChannel, { onProgress });
     this.#activeSender = sender;
     try {
-      return await sender.send(file);
+      return await sender.send(file, { filename });
     } finally {
       if (this.#activeSender === sender) this.#activeSender = undefined;
     }
@@ -115,6 +119,32 @@ export class WebRtcClient {
 
   abortFileTransfer(reason = 'Transfer cancelled by sender.') {
     this.#activeSender?.abort(reason);
+  }
+
+  pauseFileTransfer() { return this.#activeSender?.pause() ?? false; }
+  resumeFileTransfer() { return this.#activeSender?.resume() ?? false; }
+
+  async shareScreen() {
+    if (!this.isConnected) throw new Error('Connect to a peer before sharing your screen.');
+    if (!navigator.mediaDevices?.getDisplayMedia) throw new Error('Screen sharing requires a desktop browser that supports display capture.');
+    this.#screenStream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+    for (const track of this.#screenStream.getTracks()) {
+      this.#peerConnection.addTrack(track, this.#screenStream);
+      track.addEventListener('ended', () => void this.stopScreenShare());
+    }
+    await this.#createOffer(true);
+    return this.#screenStream;
+  }
+
+  async stopScreenShare() {
+    if (!this.#screenStream) return;
+    const stream = this.#screenStream;
+    this.#screenStream = undefined;
+    for (const track of stream.getTracks()) {
+      await this.#peerConnection?.getSenders().find((sender) => sender.track === track)?.replaceTrack(null);
+      track.stop();
+    }
+    if (this.isConnected) await this.#createOffer(true);
   }
 
   sendFileControl(message) {
@@ -136,6 +166,8 @@ export class WebRtcClient {
     const dataChannel = this.#dataChannel;
     const peerConnection = this.#peerConnection;
     const webSocket = this.#webSocket;
+    this.#screenStream?.getTracks().forEach((track) => track.stop());
+    this.#screenStream = undefined;
     if (webSocket?.readyState === WebSocket.OPEN && this.#sessionToken) {
       try { webSocket.send(JSON.stringify({ type: 'leave' })); } catch { /* The server will clean up the socket. */ }
     } else if (this.#sessionToken && typeof window !== 'undefined') {
@@ -181,13 +213,13 @@ export class WebRtcClient {
     }
   }
 
-  async #requestRoomAction(action, roomCode) {
+  async #requestRoomAction(action, roomCode, pin) {
     this.#onStatus('connecting');
     await this.#connectSignaling();
     const response = new Promise((resolve, reject) => {
       this.#roomRequest = { action, resolve, reject };
     });
-    this.#webSocket.send(JSON.stringify({ type: action, roomCode }));
+    this.#webSocket.send(JSON.stringify({ type: action, roomCode, ...(pin ? { pin } : {}) }));
     const result = await response;
     this.#roomCode = result.roomCode;
     this.#sessionToken = result.sessionToken;
@@ -383,11 +415,12 @@ export class WebRtcClient {
       }
     });
     peerConnection.addEventListener('datachannel', (event) => this.#attachDataChannel(event.channel));
+    peerConnection.addEventListener('track', (event) => this.#onRemoteStream(event.streams?.[0]));
     return peerConnection;
   }
 
-  async #createOffer() {
-    if (this.#offerInProgress || this.#explicitlyLeft || !this.#peerPresent || this.isConnected) return;
+  async #createOffer(force = false) {
+    if (this.#offerInProgress || this.#explicitlyLeft || !this.#peerPresent || (this.isConnected && !force)) return;
     this.#offerInProgress = true;
     try {
       const peerConnection = this.#createPeerConnection();
@@ -403,7 +436,6 @@ export class WebRtcClient {
   }
 
   async #acceptOffer(description) {
-    if (this.#peerConnection?.remoteDescription) this.#resetPeerConnection();
     this.#restartRequested = false;
     const peerConnection = this.#createPeerConnection();
     await peerConnection.setRemoteDescription(description);

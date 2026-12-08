@@ -93,10 +93,13 @@ test('protocol constants match the v1 transfer limits and message names', () => 
     'file-meta',
     'file-complete',
     'file-abort',
+    'file-pause',
+    'file-resume',
     'file-ready',
     'file-chunk-ack',
     'keepalive',
     'clipboard-text',
+    'scratchpad-update',
   ]);
 });
 
@@ -379,4 +382,43 @@ test('receiver ignores keepalive control messages without affecting transfer sta
   const receiver = new ChunkedReceiver();
   assert.deepEqual(await receiver.handle({ type: MESSAGE_TYPES.KEEPALIVE }), { type: MESSAGE_TYPES.KEEPALIVE });
   assert.equal(receiver.isReceiving, false);
+});
+
+test('file pause and resume continue from the next chunk and preserve SHA-256', async () => {
+  const bytes = Uint8Array.from({ length: CHUNK_SIZE * 3 + 17 }, (_, i) => i % 239);
+  const channel = new MockDataChannel();
+  let sender;
+  let paused = false;
+  const senderControl = (message) => {
+    const control = typeof message === 'string' ? JSON.parse(message) : undefined;
+    if (control?.type === MESSAGE_TYPES.FILE_META) sender.handleControlMessage({ type: MESSAGE_TYPES.FILE_READY, transferId: control.transferId });
+    if (control?.type === MESSAGE_TYPES.FILE_PAUSE) paused = true;
+    if (control?.type === MESSAGE_TYPES.FILE_RESUME) paused = false;
+    if (message instanceof Uint8Array || message instanceof ArrayBuffer) {
+      const index = binaryMessages(channel.messages).length - 1;
+      sender.handleControlMessage({ type: MESSAGE_TYPES.FILE_CHUNK_ACK, transferId: 'pause-test', chunkIndex: index });
+    }
+  };
+  channel.onSend = senderControl;
+  sender = new ChunkedSender(channel, { onProgress: ({ sentBytes }) => { if (sentBytes === CHUNK_SIZE) sender.pause(); } });
+  const pending = sender.send(bytes, { transferId: 'pause-test', filename: 'pause.bin' });
+  while (!paused) await new Promise((resolve) => setTimeout(resolve, 0));
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal(binaryMessages(channel.messages).length, 1);
+  sender.resume();
+  const result = await pending;
+  assert.equal(binaryMessages(channel.messages).length, 4);
+  assert.equal(result.sha256, await computeSha256Hex(bytes));
+});
+
+test('burn-after-reading and scratchpad payloads validate and preserve their framing', async () => {
+  const burn = createClipboardTextMessage('secret note', { burnAfterSeconds: 15 });
+  assert.deepEqual(parseClipboardTextMessage(JSON.stringify(burn)), burn);
+  assert.throws(() => parseClipboardTextMessage({ ...burn, burnAfterSeconds: 30 }), /burn timer/i);
+  const receiver = new ChunkedReceiver();
+  assert.deepEqual(await receiver.handle({ type: MESSAGE_TYPES.SCRATCHPAD_UPDATE, text: 'shared edit' }), {
+    type: MESSAGE_TYPES.SCRATCHPAD_UPDATE,
+    text: 'shared edit',
+  });
+  await assert.rejects(receiver.handle({ type: MESSAGE_TYPES.SCRATCHPAD_UPDATE, text: 3 }), /scratchpad/i);
 });

@@ -13,11 +13,13 @@ const ROOM_CODE_PATTERN = /^[A-HJ-NP-Z2-9]{6}$/;
 
 const elements = Object.fromEntries([
   'connectionStatus', 'connectionStatusText', 'errorBanner', 'errorMessage', 'dismissError',
-  'createRoomButton', 'joinForm', 'joinRoomButton', 'roomCodeInput', 'sharePanel', 'leaveRoomButton',
+  'createRoomButton', 'createRoomPinInput', 'joinRoomPinInput', 'joinForm', 'joinRoomButton', 'roomCodeInput', 'sharePanel', 'leaveRoomButton',
   'roomCodeDisplay', 'copyCodeButton', 'shareUrlInput', 'copyLinkButton', 'waitingHint', 'qrCode',
   'transferPanel', 'transferConnectionStatus', 'transferConnectionStatusText', 'dropZone', 'fileInput', 'fileTransfer', 'fileName', 'fileMeta',
-  'abortTransferButton', 'progressBar', 'transferStatus', 'transferSpeed', 'fileNotice',
+  'abortTransferButton', 'pauseTransferButton', 'progressBar', 'transferStatus', 'transferSpeed', 'fileNotice',
   'receivedFiles', 'clipboardInput', 'sendClipboardButton', 'receivedClipboard',
+  'burnAfterReadingToggle', 'folderInput', 'selectFolderButton', 'scratchpadInput', 'copyScratchpadButton', 'clearScratchpadButton',
+  'shareScreenButton', 'screenShareCard', 'screenPreview', 'stopScreenShareButton',
   'themeToggle', 'soundToggle', 'scanQrButton', 'stopScanButton', 'qrVideo',
   'fileQueue', 'fileQueueList', 'selectedFilesSummary', 'sendSelectedFilesButton', 'clearSelectedFilesButton',
   'saveToDiskButton', 'saveToDiskHint', 'transferHistory', 'toastRegion',
@@ -244,6 +246,10 @@ function createClient() {
     onStatus: setStatus,
     onError: showError,
     onRoom: showRoomDetails,
+    onRemoteStream: (stream) => {
+      elements.screenPreview.srcObject = stream;
+      elements.screenShareCard.hidden = false;
+    },
     onDataChannel: () => {
       elements.transferPanel.hidden = false;
       setStatus('connected');
@@ -253,14 +259,14 @@ function createClient() {
   return client;
 }
 
-async function joinOrCreate(action, roomCode) {
+async function joinOrCreate(action, roomCode, pin) {
   clearError();
   const current = createClient();
   elements.createRoomButton.disabled = true;
   elements.joinRoomButton.disabled = true;
   try {
-    if (action === 'create') await current.createRoom(roomCode);
-    else await current.joinRoom(roomCode);
+    if (action === 'create') await current.createRoom(roomCode, pin);
+    else await current.joinRoom(roomCode, pin);
   } catch (error) {
     setStatus('waiting');
     showError(error);
@@ -282,6 +288,7 @@ function leaveRoom() {
   elements.sharePanel.hidden = true;
   elements.fileTransfer.hidden = true;
   elements.abortTransferButton.hidden = false;
+  elements.pauseTransferButton.hidden = true;
   elements.roomCodeInput.value = '';
   try { history.replaceState(null, '', window.location.pathname); } catch { /* The explicit leave still succeeds. */ }
   setStatus('waiting');
@@ -405,6 +412,33 @@ function addReceivedClipboard(message) {
     if (await copyText(message.text, textArea, copy)) notify('Clipboard text copied.', { chime: true });
   });
   footer.append(status, copy);
+  if (message.burnAfterSeconds === 15) {
+    const wipe = document.createElement('button');
+    wipe.type = 'button';
+    wipe.className = 'button button-small button-secondary';
+    wipe.textContent = 'Wipe now';
+    const deadline = Date.now() + 15_000;
+    const updateCountdown = () => {
+      const seconds = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+      status.textContent = seconds ? `Self-destructs in ${seconds}s…` : 'Wiped';
+      if (!seconds) {
+        textArea.value = '';
+        message.text = '';
+        wipe.disabled = true;
+        clearInterval(timer);
+      }
+    };
+    const timer = setInterval(updateCountdown, 250);
+    wipe.addEventListener('click', () => {
+      clearInterval(timer);
+      textArea.value = '';
+      message.text = '';
+      status.textContent = 'Wiped';
+      wipe.disabled = true;
+    });
+    footer.append(wipe);
+    updateCountdown();
+  }
   item.append(textArea, footer);
   elements.receivedClipboard.prepend(item);
   trimHistory(elements.receivedClipboard, 20);
@@ -417,6 +451,10 @@ async function handlePeerData(data) {
     try { parsedControl = JSON.parse(data); } catch { parsedControl = undefined; }
   }
   if ([MESSAGE_TYPES.FILE_READY, MESSAGE_TYPES.FILE_CHUNK_ACK].includes(parsedControl?.type)) {
+    client?.handleFileControl(parsedControl);
+    return;
+  }
+  if ([MESSAGE_TYPES.FILE_PAUSE, MESSAGE_TYPES.FILE_RESUME].includes(parsedControl?.type)) {
     client?.handleFileControl(parsedControl);
     return;
   }
@@ -492,6 +530,8 @@ async function handlePeerData(data) {
     void processSendQueue();
   } else if (result?.type === MESSAGE_TYPES.CLIPBOARD_TEXT) {
     addReceivedClipboard(result);
+  } else if (result?.type === MESSAGE_TYPES.SCRATCHPAD_UPDATE) {
+    elements.scratchpadInput.value = result.text;
   } else if (parsedControl?.type === MESSAGE_TYPES.FILE_ABORT) {
     currentReceiveMetadata = undefined;
     pendingIncomingMetadata = undefined;
@@ -511,6 +551,7 @@ function startIncomingFile(metadata, writer) {
   elements.fileName.textContent = metadata.filename;
   elements.fileMeta.textContent = `${bytesLabel(metadata.size)} · incoming`;
   elements.abortTransferButton.hidden = true;
+  elements.pauseTransferButton.hidden = true;
   elements.fileTransfer.hidden = false;
   activeTransferDirection = 'receive';
   transferStartedAt = performance.now();
@@ -574,7 +615,7 @@ function queueFiles(files) {
     showError(new Error('The send queue is limited to 100 pending files.'));
     return;
   }
-  sendQueue.push(...chosen.map((file) => ({ id: nextQueueId++, file, filename: file.name, size: file.size, status: 'Ready' })));
+  sendQueue.push(...chosen.map((file) => ({ id: nextQueueId++, file, filename: file.webkitRelativePath || file.name, size: file.size, status: 'Ready' })));
   const completedJobs = sendQueue.filter((job) => job.status === 'Done' || job.status === 'Failed');
   while (completedJobs.length > 200) {
     const expired = completedJobs.shift();
@@ -614,14 +655,17 @@ async function sendSelectedFile(file, job) {
   elements.fileNotice.textContent = '';
   elements.fileTransfer.hidden = false;
   elements.abortTransferButton.hidden = false;
-  elements.fileName.textContent = file.name;
+  elements.fileName.textContent = job?.filename ?? file.name;
   elements.fileMeta.textContent = `${bytesLabel(file.size)} · streaming SHA-256`;
   elements.transferStatus.textContent = 'Waiting for receiver…';
   elements.progressBar.style.width = '0%';
   elements.progressBar.parentElement.setAttribute('aria-valuenow', '0');
   elements.abortTransferButton.disabled = false;
+  elements.pauseTransferButton.hidden = false;
+  elements.pauseTransferButton.dataset.paused = 'false';
   try {
     const sentMetadata = await client.sendFile(file, {
+      filename: job?.filename ?? file.name,
       onProgress: ({ sentBytes, totalSize }) => {
         if (activeTransferDirection !== 'send') return;
         showProgress({ bytes: sentBytes, total: totalSize, direction: 'send' });
@@ -631,8 +675,8 @@ async function sendSelectedFile(file, job) {
     elements.progressBar.parentElement.setAttribute('aria-valuenow', '100');
     elements.transferStatus.textContent = 'Sent · SHA-256 included';
     elements.transferSpeed.textContent = '';
-    elements.fileNotice.textContent = `${file.name} sent. The receiver verifies its SHA-256 digest before download.`;
-    addHistoryEntry({ direction: 'Sent', filename: file.name, size: file.size, shaStatus: `SHA-256 ${sentMetadata.sha256.slice(0, 12)}…` });
+    elements.fileNotice.textContent = `${job?.filename ?? file.name} sent. The receiver verifies its SHA-256 digest before download.`;
+    addHistoryEntry({ direction: 'Sent', filename: job?.filename ?? file.name, size: file.size, shaStatus: `SHA-256 ${sentMetadata.sha256.slice(0, 12)}…` });
     if (job) job.status = 'Done';
   } catch (error) {
     if (error.message !== 'Transfer cancelled by sender.') showError(error);
@@ -641,6 +685,7 @@ async function sendSelectedFile(file, job) {
   } finally {
     activeTransferDirection = undefined;
     elements.abortTransferButton.disabled = true;
+    elements.pauseTransferButton.hidden = true;
   }
 }
 
@@ -754,11 +799,16 @@ elements.soundToggle.addEventListener('click', () => {
 elements.createRoomButton.addEventListener('click', () => {
   const roomCode = makeRoomCode();
   elements.roomCodeInput.value = roomCode;
-  void joinOrCreate('create', roomCode);
+  const pin = elements.createRoomPinInput.value.trim();
+  if (pin && !/^\d{4}$/.test(pin)) return showError(new Error('Room PIN must contain exactly four digits.'));
+  void joinOrCreate('create', roomCode, pin || undefined);
 });
 elements.roomCodeInput.addEventListener('input', () => {
   elements.roomCodeInput.value = normalizeRoomCode(elements.roomCodeInput.value).replace(/[^A-HJ-NP-Z2-9]/g, '').slice(0, 6);
 });
+for (const pinInput of [elements.createRoomPinInput, elements.joinRoomPinInput]) {
+  pinInput.addEventListener('input', () => { pinInput.value = pinInput.value.replace(/\D/g, '').slice(0, 4); });
+}
 elements.joinForm.addEventListener('submit', (event) => {
   event.preventDefault();
   const roomCode = normalizeRoomCode(elements.roomCodeInput.value);
@@ -767,7 +817,9 @@ elements.joinForm.addEventListener('submit', (event) => {
     return;
   }
   elements.roomCodeInput.value = roomCode;
-  void joinOrCreate('join', roomCode);
+  const pin = elements.joinRoomPinInput.value.trim();
+  if (pin && !/^\d{4}$/.test(pin)) return showError(new Error('Room PIN must contain exactly four digits.'));
+  void joinOrCreate('join', roomCode, pin || undefined);
 });
 elements.copyCodeButton.addEventListener('click', () => {
   void copyText(elements.roomCodeDisplay.textContent, elements.roomCodeInput, elements.copyCodeButton);
@@ -778,6 +830,11 @@ elements.copyLinkButton.addEventListener('click', () => {
 elements.fileInput.addEventListener('change', () => {
   queueFiles(elements.fileInput.files);
   elements.fileInput.value = '';
+});
+elements.selectFolderButton.addEventListener('click', () => elements.folderInput.click());
+elements.folderInput.addEventListener('change', () => {
+  queueFiles(elements.folderInput.files);
+  elements.folderInput.value = '';
 });
 elements.sendSelectedFilesButton.addEventListener('click', () => {
   for (const job of sendQueue) {
@@ -812,6 +869,18 @@ elements.dropZone.addEventListener('drop', (event) => queueFiles(event.dataTrans
 elements.saveToDiskButton.addEventListener('click', () => void armDiskWriter());
 elements.scanQrButton.addEventListener('click', () => void startQrScanner());
 elements.stopScanButton.addEventListener('click', stopQrScanner);
+elements.pauseTransferButton.addEventListener('click', () => {
+  if (elements.pauseTransferButton.dataset.paused === 'true') {
+    client?.resumeFileTransfer();
+    elements.pauseTransferButton.dataset.paused = 'false';
+    elements.pauseTransferButton.textContent = 'Pause';
+    elements.transferStatus.textContent = 'Sending';
+  } else if (client?.pauseFileTransfer()) {
+    elements.pauseTransferButton.dataset.paused = 'true';
+    elements.pauseTransferButton.textContent = 'Resume';
+    elements.transferStatus.textContent = 'Paused';
+  }
+});
 elements.leaveRoomButton.addEventListener('click', leaveRoom);
 window.addEventListener('online', () => client?.recover());
 document.addEventListener('visibilitychange', () => {
@@ -840,12 +909,47 @@ elements.abortTransferButton.addEventListener('click', () => {
 elements.sendClipboardButton.addEventListener('click', () => {
   clearError();
   try {
-    client?.sendClipboardText(elements.clipboardInput.value);
+    client?.sendClipboardText(elements.clipboardInput.value, elements.burnAfterReadingToggle.checked ? { burnAfterSeconds: 15 } : undefined);
     elements.clipboardInput.value = '';
     notify('Text sent to your peer.');
   } catch (error) {
     showError(error);
   }
+});
+let scratchpadDebounce;
+elements.scratchpadInput.addEventListener('input', () => {
+  clearTimeout(scratchpadDebounce);
+  scratchpadDebounce = setTimeout(() => {
+    if (!client?.isConnected) return;
+    try { client.sendFileControl({ type: MESSAGE_TYPES.SCRATCHPAD_UPDATE, text: elements.scratchpadInput.value }); } catch (error) { showError(error); }
+  }, 120);
+});
+elements.clearScratchpadButton.addEventListener('click', () => {
+  elements.scratchpadInput.value = '';
+  elements.scratchpadInput.dispatchEvent(new Event('input'));
+});
+elements.copyScratchpadButton.addEventListener('click', async () => {
+  if (await copyText(elements.scratchpadInput.value, elements.scratchpadInput, elements.copyScratchpadButton)) notify('Scratchpad copied.', { chime: true });
+});
+elements.shareScreenButton.addEventListener('click', async () => {
+  if (!navigator.mediaDevices?.getDisplayMedia) {
+    showToast('Screen sharing requires a desktop browser that supports display capture.');
+    return;
+  }
+  try {
+    const stream = await client?.shareScreen();
+    if (stream) {
+      elements.screenPreview.srcObject = stream;
+      elements.screenShareCard.hidden = false;
+      elements.stopScreenShareButton.hidden = false;
+    }
+  } catch (error) { showToast(error.message); }
+});
+elements.stopScreenShareButton.addEventListener('click', async () => {
+  await client?.stopScreenShare();
+  elements.screenShareCard.hidden = true;
+  elements.stopScreenShareButton.hidden = true;
+  elements.screenPreview.srcObject = null;
 });
 
 function openInfoDialog(sectionName, trigger) {

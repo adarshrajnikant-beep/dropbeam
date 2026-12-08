@@ -114,6 +114,8 @@
               <button id="createRoomButton" class="button button-primary" type="button">
                 <span aria-hidden="true">＋</span> Create room
               </button>
+              <label for="createRoomPinInput">Optional 4-digit room PIN</label>
+              <input id="createRoomPinInput" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" placeholder="No PIN">
             </div>
             <div class="vertical-divider" aria-hidden="true"><span>or</span></div>
             <form id="joinForm" class="join-column">
@@ -123,6 +125,8 @@
                 <input id="roomCodeInput" name="roomCode" type="text" inputmode="text" autocomplete="off" autocapitalize="characters" maxlength="6" minlength="6" pattern="[A-HJ-NP-Z2-9]{6}" placeholder="ABC234" aria-describedby="roomCodeHelp" required>
                 <button id="joinRoomButton" class="button button-secondary" type="submit">Join room</button>
               </div>
+              <label for="joinRoomPinInput">Room PIN, if set</label>
+              <input id="joinRoomPinInput" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" placeholder="Optional 4-digit PIN">
               <div class="scan-controls">
                 <button id="scanQrButton" class="button button-small button-secondary" type="button">Scan QR with camera</button>
                 <button id="stopScanButton" class="button button-small button-secondary" type="button" hidden>Stop scan</button>
@@ -178,11 +182,14 @@
                 <span>or <span class="text-link">browse your device</span></span>
                 <input id="fileInput" type="file" multiple hidden>
               </label>
+              <button id="selectFolderButton" class="button button-small button-secondary" type="button">Select Folder</button>
+              <input id="folderInput" type="file" webkitdirectory multiple hidden>
               <div id="fileTransfer" class="file-transfer" hidden>
                 <div class="file-info-row">
                   <div class="file-glyph" aria-hidden="true">▤</div>
                   <div class="file-details"><strong id="fileName"></strong><span id="fileMeta"></span></div>
                   <button id="abortTransferButton" class="button button-small button-danger" type="button">Cancel</button>
+                  <button id="pauseTransferButton" class="button button-small button-secondary" type="button" hidden>Pause</button>
                 </div>
                 <div class="progress-track" role="progressbar" aria-label="File transfer progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
                   <span id="progressBar"></span>
@@ -213,6 +220,7 @@
               </div>
               <label class="visually-hidden" for="clipboardInput">Text to send</label>
               <textarea id="clipboardInput" rows="5" maxlength="100000" placeholder="Type or paste text here…"></textarea>
+              <label class="burn-toggle"><input id="burnAfterReadingToggle" type="checkbox"> Burn after reading (15s)</label>
               <div class="clipboard-actions">
                 <span>Text only · sent peer to peer</span>
                 <button id="sendClipboardButton" class="button button-primary" type="button">Send text <span aria-hidden="true">→</span></button>
@@ -222,6 +230,16 @@
               </div>
             </section>
           </div>
+          <section class="scratchpad card" aria-labelledby="scratchpadHeading">
+            <div class="card-heading"><div><h3 id="scratchpadHeading">Live Scratchpad</h3><p>Edits sync live with your connected device.</p></div></div>
+            <textarea id="scratchpadInput" rows="3" maxlength="20000" aria-label="Live Scratchpad"></textarea>
+            <div class="scratchpad-actions"><button id="copyScratchpadButton" class="button button-small button-secondary" type="button">Copy</button><button id="clearScratchpadButton" class="button button-small button-secondary" type="button">Clear</button></div>
+          </section>
+          <section id="screenShareCard" class="screen-share-card card" aria-label="Screen sharing" hidden>
+            <video id="screenPreview" autoplay muted playsinline></video>
+            <button id="stopScreenShareButton" class="button button-small button-danger" type="button" hidden>Stop Sharing</button>
+          </section>
+          <button id="shareScreenButton" class="button button-secondary" type="button">Share Screen</button>
           <p class="transfer-footnote">File chunks are checked with SHA-256 before a received file is marked verified.</p>
           <section class="transfer-history" aria-labelledby="historyHeading">
             <div class="history-heading"><h3 id="historyHeading">Transfer history</h3><span>For this session</span></div>

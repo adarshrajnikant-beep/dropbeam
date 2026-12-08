@@ -11,10 +11,13 @@ export const MESSAGE_TYPES = Object.freeze({
   FILE_META: 'file-meta',
   FILE_COMPLETE: 'file-complete',
   FILE_ABORT: 'file-abort',
+  FILE_PAUSE: 'file-pause',
+  FILE_RESUME: 'file-resume',
   FILE_READY: 'file-ready',
   FILE_CHUNK_ACK: 'file-chunk-ack',
   KEEPALIVE: 'keepalive',
   CLIPBOARD_TEXT: 'clipboard-text',
+  SCRATCHPAD_UPDATE: 'scratchpad-update',
 });
 
 function asUint8Array(value) {
@@ -93,9 +96,10 @@ function sendControlMessage(channel, message) {
   channel.send(encodeMessage(message));
 }
 
-export function createClipboardTextMessage(text) {
+export function createClipboardTextMessage(text, { burnAfterSeconds } = {}) {
   if (typeof text !== 'string') throw new TypeError('Clipboard content must be text.');
-  return { type: MESSAGE_TYPES.CLIPBOARD_TEXT, text };
+  if (burnAfterSeconds !== undefined && burnAfterSeconds !== 15) throw new RangeError('Burn timer must be 15 seconds.');
+  return { type: MESSAGE_TYPES.CLIPBOARD_TEXT, text, ...(burnAfterSeconds ? { burnAfterSeconds } : {}) };
 }
 
 export function parseClipboardTextMessage(message) {
@@ -115,7 +119,8 @@ export function parseClipboardTextMessage(message) {
   ) {
     throw new TypeError('Invalid clipboard text message.');
   }
-  return { type: MESSAGE_TYPES.CLIPBOARD_TEXT, text: parsed.text };
+  if (parsed.burnAfterSeconds !== undefined && parsed.burnAfterSeconds !== 15) throw new TypeError('Invalid burn timer.');
+  return { type: MESSAGE_TYPES.CLIPBOARD_TEXT, text: parsed.text, ...(parsed.burnAfterSeconds ? { burnAfterSeconds: 15 } : {}) };
 }
 
 export class ChunkedSender {
@@ -132,6 +137,8 @@ export class ChunkedSender {
   #isReady = false;
   #inFlight = new Set();
   #ackWaiters = new Set();
+  #paused = false;
+  #resumeWaiters = new Set();
 
   constructor(channel, {
     highWatermark = BACKPRESSURE_HIGH_WATERMARK,
@@ -183,6 +190,7 @@ export class ChunkedSender {
       let sentBytes = 0;
       const hasher = createSha256();
       for (let index = 0; index < chunkCount; index += 1) {
+        await this.#waitUntilResumed();
         this.#throwIfAborted();
         await this.#waitForBufferSpace();
         await this.#waitForAckCapacity();
@@ -209,6 +217,7 @@ export class ChunkedSender {
       throw error;
     } finally {
       this.#active = false;
+      this.#paused = false;
       this.#transferId = undefined;
       this.#readyResolve = undefined;
       this.#readyReject = undefined;
@@ -217,6 +226,7 @@ export class ChunkedSender {
       removeLowListener();
       removeCloseListener();
       this.#wakeWaiters.clear();
+      this.#resumeWaiters.clear();
     }
   }
 
@@ -225,6 +235,8 @@ export class ChunkedSender {
     this.#abortReason = reason;
     this.#readyReject?.(new Error(reason));
     this.#ackWaiters.forEach((wake) => wake());
+    this.#resumeWaiters.forEach((wake) => wake());
+    this.#resumeWaiters.clear();
     try {
       if (this.#channel.readyState === undefined || this.#channel.readyState === 'open') {
         sendControlMessage(this.#channel, {
@@ -237,6 +249,22 @@ export class ChunkedSender {
       // A closed or failed channel cannot carry an abort notice.
     }
     this.#wakeWaiters.forEach((wake) => wake());
+  }
+
+  pause({ notifyPeer = true } = {}) {
+    if (!this.#active || this.#paused) return false;
+    this.#paused = true;
+    if (notifyPeer) sendControlMessage(this.#channel, { type: MESSAGE_TYPES.FILE_PAUSE, transferId: this.#transferId });
+    return true;
+  }
+
+  resume({ notifyPeer = true } = {}) {
+    if (!this.#active || !this.#paused) return false;
+    this.#paused = false;
+    if (notifyPeer) sendControlMessage(this.#channel, { type: MESSAGE_TYPES.FILE_RESUME, transferId: this.#transferId });
+    this.#resumeWaiters.forEach((wake) => wake());
+    this.#resumeWaiters.clear();
+    return true;
   }
 
   handleControlMessage(message) {
@@ -252,6 +280,8 @@ export class ChunkedSender {
       this.#ackWaiters.forEach((wake) => wake());
       return true;
     }
+    if (message.type === MESSAGE_TYPES.FILE_PAUSE) return this.pause({ notifyPeer: false });
+    if (message.type === MESSAGE_TYPES.FILE_RESUME) return this.resume({ notifyPeer: false });
     if (message.type === MESSAGE_TYPES.FILE_CHUNK_ACK) {
       if (!Number.isSafeInteger(message.chunkIndex) || !this.#inFlight.delete(message.chunkIndex)) return false;
       this.#ackWaiters.forEach((wake) => wake());
@@ -269,6 +299,19 @@ export class ChunkedSender {
     });
     this.#readyResolve = undefined;
     this.#readyReject = undefined;
+    this.#throwIfAborted();
+  }
+
+  async #waitUntilResumed() {
+    if (!this.#paused) return;
+    await new Promise((resolve, reject) => {
+      const wake = () => {
+        this.#resumeWaiters.delete(wake);
+        if (this.#abortReason) reject(new Error(this.#abortReason));
+        else resolve();
+      };
+      this.#resumeWaiters.add(wake);
+    });
     this.#throwIfAborted();
   }
 
@@ -510,6 +553,11 @@ export class ChunkedReceiver {
       throw new TypeError('Unsupported DataChannel message.');
     }
     if (message.type === MESSAGE_TYPES.KEEPALIVE) return { type: MESSAGE_TYPES.KEEPALIVE };
+    if ([MESSAGE_TYPES.FILE_PAUSE, MESSAGE_TYPES.FILE_RESUME].includes(message.type)) return { type: message.type, transferId: message.transferId };
+    if (message.type === MESSAGE_TYPES.SCRATCHPAD_UPDATE) {
+      if (typeof message.text !== 'string' || message.text.length > 20_000) throw new TypeError('Invalid scratchpad update.');
+      return { type: MESSAGE_TYPES.SCRATCHPAD_UPDATE, text: message.text };
+    }
     if (message.type === MESSAGE_TYPES.FILE_META) {
       this.start(message);
       return { type: MESSAGE_TYPES.FILE_READY, transferId: message.transferId };

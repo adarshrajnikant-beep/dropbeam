@@ -113,6 +113,20 @@ test('a disconnected room peer can resume its reserved slot without admitting a 
   assert.ok(created.sessionToken);
 });
 
+test('room PINs are optional, accept the correct four digits, and reject incorrect digits', () => {
+  const rooms = new RoomManager();
+  const pinnedPeer = {};
+  const wrongPeer = {};
+  const correctPeer = {};
+  const openPeer = {};
+  const openJoiner = {};
+  assert.equal(rooms.create(ROOM, pinnedPeer, '4821').ok, true);
+  assert.equal(rooms.join(ROOM, wrongPeer, '1111').code, 'INCORRECT_ROOM_PIN');
+  assert.equal(rooms.join(ROOM, correctPeer, '4821').ok, true);
+  assert.equal(rooms.create('BCDE23', openPeer).ok, true);
+  assert.equal(rooms.join('BCDE23', openJoiner).ok, true);
+});
+
 test('health endpoint returns JSON status', async () => {
   const response = await fetch(`${baseUrl}/health`);
   assert.equal(response.status, 200);
@@ -263,6 +277,19 @@ test('a peer can create a room and a second peer can join it', async () => {
   assert.equal(joined.roomCode, ROOM);
   assert.ok(joined.sessionToken);
   assert.deepEqual(await nextMessage(first), { type: 'peer-joined', roomCode: ROOM });
+});
+
+test('signaling requires a matching PIN only for PIN-protected rooms', async () => {
+  const owner = await connect();
+  const wrong = await connect();
+  const right = await connect();
+  owner.send(JSON.stringify({ type: 'create', roomCode: 'GHJK23', pin: '4821' }));
+  assert.equal((await nextMessage(owner)).type, 'room-created');
+  wrong.send(JSON.stringify({ type: 'join', roomCode: 'GHJK23', pin: '1111' }));
+  assert.equal((await nextMessage(wrong)).code, 'INCORRECT_ROOM_PIN');
+  right.send(JSON.stringify({ type: 'join', roomCode: 'GHJK23', pin: '4821' }));
+  assert.equal((await nextMessage(right)).type, 'room-joined');
+  await nextMessage(owner);
 });
 
 test('malformed and unknown room codes return clear error codes', async () => {
