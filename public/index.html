@@ -4,10 +4,64 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#f3f7fb">
-    <meta name="description" content="Send files and clipboard text directly between your devices with DropBeam.">
+    <meta name="description" content="Free P2P file transfer for sending large files up to 50 GB between devices. DropBeam uses WebRTC, QR room codes, and zero login—an easy AirDrop alternative for phones and computers.">
     <meta name="author" content="Adarsh Raj">
-    <title>DropBeam — private device transfer</title>
+    <meta name="robots" content="index, follow">
+    <link rel="canonical" href="https://dropbeam-0nd0.onrender.com/">
+    <meta property="og:title" content="DropBeam — Free P2P File &amp; Text Transfer">
+    <meta property="og:description" content="Send large files up to 50 GB and text directly between devices with WebRTC. Scan a QR code, connect with zero login, and transfer peer to peer.">
+    <meta property="og:type" content="website">
+    <meta property="og:url" content="https://dropbeam-0nd0.onrender.com/">
+    <meta property="og:site_name" content="DropBeam">
+    <meta property="og:image" content="https://dropbeam-0nd0.onrender.com/og-image.svg">
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:title" content="DropBeam — Free P2P File &amp; Text Transfer">
+    <meta name="twitter:description" content="Send large files up to 50 GB and text directly between devices with WebRTC. QR pairing, zero login.">
+    <meta name="twitter:image" content="https://dropbeam-0nd0.onrender.com/og-image.svg">
+    <title>DropBeam — Free P2P File &amp; Text Transfer | Up to 50 GB, No Login</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+    <link rel="manifest" href="/manifest.webmanifest">
     <link rel="stylesheet" href="/styles.css">
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "name": "DropBeam",
+        "applicationCategory": "UtilitiesApplication",
+        "operatingSystem": "Any",
+        "offers": { "@type": "Offer", "price": 0, "priceCurrency": "USD" },
+        "author": { "@type": "Person", "name": "Adarsh Raj" },
+        "url": "https://dropbeam-0nd0.onrender.com/"
+      }
+    </script>
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "FAQPage",
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "Why is the limit 50 GiB?",
+            "acceptedAnswer": { "@type": "Answer", "text": "Large transfers depend on free disk space, browser limits, device performance, and a stable connection. The 50 GiB ceiling gives the app a defined bound; the regular in-memory download fallback is limited to 128 MiB." }
+          },
+          {
+            "@type": "Question",
+            "name": "How does direct-to-disk work?",
+            "acceptedAnswer": { "@type": "Answer", "text": "Choose a destination when prompted. DropBeam then streams verified 64 KiB chunks to that file and checks the final SHA-256 digest before completing it." }
+          },
+          {
+            "@type": "Question",
+            "name": "Why must both devices stay open?",
+            "acceptedAnswer": { "@type": "Answer", "text": "The transfer is live and peer to peer. The server does not keep a copy to deliver later, so both devices need to stay connected until the transfer finishes." }
+          },
+          {
+            "@type": "Question",
+            "name": "What do STUN and TURN do?",
+            "acceptedAnswer": { "@type": "Answer", "text": "Free STUN servers help devices find a direct route. Some networks need an optional TURN relay, which can carry the encrypted connection traffic." }
+          }
+        ]
+      }
+    </script>
     <script src="/js/turn-config.js"></script>
     <script type="module" src="/js/app.js"></script>
   </head>

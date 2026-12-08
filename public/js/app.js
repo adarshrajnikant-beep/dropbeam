@@ -116,6 +116,12 @@ function addHistoryEntry({ direction, filename, size, shaStatus }) {
 initTheme();
 setSoundButton();
 setStatus('waiting');
+if (
+  'serviceWorker' in navigator
+  && (location.protocol === 'https:' || location.hostname === 'localhost')
+) {
+  void navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
+}
 elements.saveToDiskButton.hidden = typeof window.showSaveFilePicker !== 'function';
 elements.saveToDiskHint.hidden = elements.saveToDiskButton.hidden;
 

@@ -13,8 +13,11 @@ const CONTENT_TYPES = new Map([
   ['.ico', 'image/x-icon'],
   ['.js', 'text/javascript; charset=utf-8'],
   ['.json', 'application/json; charset=utf-8'],
+  ['.txt', 'text/plain; charset=utf-8'],
+  ['.webmanifest', 'application/manifest+json; charset=utf-8'],
   ['.png', 'image/png'],
   ['.svg', 'image/svg+xml'],
+  ['.xml', 'application/xml; charset=utf-8'],
   ['.webp', 'image/webp'],
 ]);
 const MAX_ROOM_ACTIONS = 20;
@@ -84,7 +87,13 @@ function isAllowedWebSocketOrigin(request) {
 }
 
 function rejectWebSocketUpgrade(socket, statusCode, statusText) {
-  socket.end(`HTTP/1.1 ${statusCode} ${statusText}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+  socket.end(`HTTP/1.1 ${statusCode} ${statusText}\r\nConnection: close\r\nContent-Length: 0\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: strict-origin-when-cross-origin\r\nX-Frame-Options: DENY\r\n\r\n`);
+}
+
+function setSecurityHeaders(response) {
+  response.setHeader('x-content-type-options', 'nosniff');
+  response.setHeader('referrer-policy', 'strict-origin-when-cross-origin');
+  response.setHeader('x-frame-options', 'DENY');
 }
 
 function sendNotFound(response) {
@@ -182,7 +191,8 @@ async function handleHttpRequest(request, response, rooms) {
       'content-type': CONTENT_TYPES.get(extname(fileRealPath).toLowerCase()) ?? 'application/octet-stream',
       'cache-control': 'no-cache',
       'x-content-type-options': 'nosniff',
-      'referrer-policy': 'no-referrer',
+      'referrer-policy': 'strict-origin-when-cross-origin',
+      'x-frame-options': 'DENY',
       'content-security-policy': "default-src 'self'; connect-src 'self' ws: wss:; img-src 'self' data: blob:; style-src 'self'; script-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
     });
     response.end(request.method === 'HEAD' ? undefined : body);
@@ -298,7 +308,10 @@ function handleClientMessage(socket, rawData, rooms, request, allowRoomAction) {
 export function createSignalingServer({ heartbeatIntervalMs = HEARTBEAT_INTERVAL_MS } = {}) {
   const rooms = new RoomManager();
   const allowRoomAction = createRoomActionRateLimiter();
-  const server = createServer((request, response) => handleHttpRequest(request, response, rooms));
+  const server = createServer((request, response) => {
+    setSecurityHeaders(response);
+    void handleHttpRequest(request, response, rooms);
+  });
   const webSocketServer = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
   const heartbeatInterval = setInterval(() => {
     for (const socket of webSocketServer.clients) {

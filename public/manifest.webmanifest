@@ -1,0 +1,17 @@
+{
+  "id": "/",
+  "name": "DropBeam — P2P File & Text Transfer",
+  "short_name": "DropBeam",
+  "description": "Transfer files and text directly between your devices with no login.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f3f7fb",
+  "theme_color": "#f3f7fb",
+  "orientation": "any",
+  "categories": ["utilities", "productivity"],
+  "icons": [
+    { "src": "/icon-192.svg", "sizes": "192x192", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "/icon-512.svg", "sizes": "512x512", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}

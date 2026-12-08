@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" role="img" aria-labelledby="title description">
+  <title id="title">DropBeam — Direct P2P File &amp; Text Transfer</title>
+  <desc id="description">Direct P2P File &amp; Text Transfer • Up to 50 GB • Zero Login. Built by Adarsh Raj.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#f5f9ff"/>
+      <stop offset="1" stop-color="#e7f1fc"/>
+    </linearGradient>
+    <linearGradient id="beam" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#398ddd"/>
+      <stop offset="1" stop-color="#1763ad"/>
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="630" fill="url(#bg)"/>
+  <circle cx="1040" cy="90" r="245" fill="#d9eaff" opacity=".62"/>
+  <circle cx="1090" cy="570" r="190" fill="#e0f2ef" opacity=".72"/>
+  <rect x="82" y="92" width="88" height="88" rx="24" fill="url(#beam)"/>
+  <path d="m132 105-31 42h22l-3 29 34-48h-22v-23Z" fill="#fff"/>
+  <text x="194" y="154" fill="#182b40" font-family="Arial, Helvetica, sans-serif" font-size="48" font-weight="700">DropBeam</text>
+  <text x="88" y="302" fill="#182b40" font-family="Arial, Helvetica, sans-serif" font-size="60" font-weight="700">Your files take the</text>
+  <text x="88" y="374" fill="#2478c5" font-family="Arial, Helvetica, sans-serif" font-size="60" font-weight="700">direct route.</text>
+  <text x="91" y="443" fill="#536980" font-family="Arial, Helvetica, sans-serif" font-size="25">Direct P2P File &amp; Text Transfer • Up to 50 GB • Zero Login</text>
+  <rect x="88" y="497" width="290" height="3" rx="2" fill="#a8c9e9"/>
+  <text x="90" y="548" fill="#6a7c90" font-family="Arial, Helvetica, sans-serif" font-size="21">Built by Adarsh Raj</text>
+  <g transform="translate(860 230)" fill="none" stroke="#7aa7d2" stroke-width="7">
+    <rect x="0" y="0" width="148" height="250" rx="25"/>
+    <rect x="190" y="38" width="210" height="174" rx="17"/>
+    <path d="M254 213v27m-54 0h155M24 210h100"/>
+    <path d="M145 122h65" stroke="url(#beam)" stroke-width="9" stroke-linecap="round"/>
+  </g>
+</svg>

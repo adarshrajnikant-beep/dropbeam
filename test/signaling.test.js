@@ -117,6 +117,27 @@ test('health endpoint returns JSON status', async () => {
   const response = await fetch(`${baseUrl}/health`);
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { status: 'ok' });
+  assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(response.headers.get('referrer-policy'), 'strict-origin-when-cross-origin');
+  assert.equal(response.headers.get('x-frame-options'), 'DENY');
+});
+
+test('crawlability and PWA assets are served with accurate MIME and security headers', async () => {
+  const assets = [
+    ['/robots.txt', /text\/plain/, /User-agent: \*/],
+    ['/sitemap.xml', /application\/xml/, /https:\/\/dropbeam-0nd0\.onrender\.com\//],
+    ['/manifest.webmanifest', /application\/manifest\+json/, /"short_name": "DropBeam"/],
+    ['/favicon.svg', /image\/svg\+xml/, /<svg/],
+  ];
+  for (const [path, mime, content] of assets) {
+    const response = await fetch(`${baseUrl}${path}`);
+    assert.equal(response.status, 200, path);
+    assert.match(response.headers.get('content-type'), mime, path);
+    assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(response.headers.get('referrer-policy'), 'strict-origin-when-cross-origin');
+    assert.equal(response.headers.get('x-frame-options'), 'DENY');
+    assert.match(await response.text(), content, path);
+  }
 });
 
 test('HTTP leave endpoint releases a room session when signaling is unavailable', async () => {
@@ -143,6 +164,7 @@ test('root serves the frontend and static paths cannot escape public/', async ()
   const page = await fetch(`${baseUrl}/`);
   assert.equal(page.status, 200);
   assert.match(page.headers.get('content-type'), /text\/html/);
+  assert.equal(page.headers.get('x-frame-options'), 'DENY');
   assert.match(await page.text(), /DropBeam/);
 
   const protocol = await fetch(`${baseUrl}/js/protocol.js`);
